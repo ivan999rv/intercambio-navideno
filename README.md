@@ -24,24 +24,21 @@ Aplicación Flutter para organizar intercambios de regalos familiares. Esta fase
 
 ### Configuración Android de Firebase
 
-En Firebase Console, abre **Configuración del proyecto → General → Tus apps** en `toco-aaae8`. Selecciona la app Android `com.example.intercambio_navideno` y descarga `google-services.json` a `android/app/google-services.json`. Comprueba que el JSON corresponde a ese paquete, al proyecto `toco-aaae8` y al ID de app que declara `firebase.json`. El archivo es local y Git lo ignora. Para CI, aprovisiónalo antes del build.
+En Firebase Console, abre **Configuración del proyecto → General → Tus apps** en `toco-aaae8`. Selecciona la app Android `com.toco.intercambios` y descarga `google-services.json` a `android/app/google-services.json`. Comprueba que el JSON corresponde a ese paquete, al proyecto `toco-aaae8` y al ID de app que declara `firebase.json`. El archivo es local y Git lo ignora. Para CI, aprovisiónalo antes del build.
 
 Con Firebase CLI instalada y una sesión con acceso al proyecto, la descarga equivalente desde la raíz es:
 
 ```sh
-firebase apps:sdkconfig ANDROID 1:588967488053:android:0505a4494eaa6b010fdf7c --project toco-aaae8 --out android/app/google-services.json
+firebase apps:sdkconfig ANDROID 1:588967488053:android:fb4a4a6c6aead85c0fdf7c --project toco-aaae8 --out android/app/google-services.json
 ```
 
 La fase usa el proyecto existente con Spark. La descarga solamente lee la configuración de la app. La compilación web produce archivos locales. Antes de incorporar autenticación o datos reales, revisa los proveedores y dominios autorizados de Authentication y las reglas activas de Firestore en Firebase Console.
 
-### Migración Android pendiente de autorización
+### Identificador y certificados Android
 
-El candidato para el identificador definitivo es `com.toco.intercambios`.
+El paquete actual es `com.toco.intercambios`. Su registro en Firebase incluye las huellas SHA-1 y SHA-256 del certificado de depuración utilizado para validar la migración.
 
-1. Confirma la disponibilidad del ID y registra una nueva app Android con ese paquete en el mismo proyecto Firebase. Conserva el registro anterior mientras haya instalaciones que lo usen.
-2. Registra las huellas SHA-1/SHA-256 de desarrollo y distribución cuando sean requeridas para los servicios habilitados. Conserva la clave de firma privada fuera de Git.
-3. Cambia coordinadamente `applicationId`, `namespace` y el paquete y ruta de `MainActivity`. Descarga el JSON de la nueva app y actualiza la configuración generada de FlutterFire para Android y web, conservando el registro web existente.
-4. Valida el proyecto y app ID que inicializa el nuevo APK. El nuevo paquete se instala como otra aplicación y requiere un plan de transición si ya se repartió el APK anterior.
+El registro Firebase de `com.example.intercambio_navideno` se conserva. Android reconoce ambos paquetes como aplicaciones distintas, por lo que un APK de `com.toco.intercambios` se instala por separado de la aplicación provisional. Antes de distribuir una versión firmada, registra en la ficha de `com.toco.intercambios` las huellas SHA-1 y SHA-256 del certificado de distribución y descarga de nuevo `google-services.json`. Mantén la clave de firma privada fuera de Git.
 
 ## Arquitectura
 

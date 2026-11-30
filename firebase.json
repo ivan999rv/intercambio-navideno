@@ -4,7 +4,7 @@
       "android": {
         "default": {
           "projectId": "toco-aaae8",
-          "appId": "1:588967488053:android:0505a4494eaa6b010fdf7c",
+          "appId": "1:588967488053:android:fb4a4a6c6aead85c0fdf7c",
           "fileOutput": "android/app/google-services.json"
         }
       },
@@ -12,7 +12,7 @@
         "lib/firebase_options.dart": {
           "projectId": "toco-aaae8",
           "configurations": {
-            "android": "1:588967488053:android:0505a4494eaa6b010fdf7c",
+            "android": "1:588967488053:android:fb4a4a6c6aead85c0fdf7c",
             "web": "1:588967488053:web:ca4da0bebf773be20fdf7c"
           }
         }

@@ -1,4 +1,4 @@
-package com.example.intercambio_navideno
+package com.toco.intercambios
 
 import io.flutter.embedding.android.FlutterActivity
 
