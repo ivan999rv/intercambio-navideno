@@ -33,6 +33,21 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# Firebase CLI, local configuration and private credentials
+/.firebase/
+.runtimeconfig.json
+/android/app/google-services.json
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*.pem
+*.p12
+*.pfx
+*.tmp
+
 # Symbolication related
 app.*.symbols
 

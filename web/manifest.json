@@ -1,12 +1,12 @@
 {
-    "name": "intercambio_navideno",
-    "short_name": "intercambio_navideno",
+    "name": "Tocó",
+    "short_name": "Tocó",
+    "lang": "es-MX",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#FFFFFF",
+    "theme_color": "#FFFFFF",
+    "description": "La sorpresa comienza aquí",
     "prefer_related_applications": false,
     "icons": [
         {
