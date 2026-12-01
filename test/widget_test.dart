@@ -1,53 +1,184 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intercambio_navideno/app/toco_app.dart';
+import 'package:intercambio_navideno/features/home/home_page.dart';
+import 'package:intercambio_navideno/features/welcome/welcome_animation.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('muestra la marca mientras inicia y al completar', (
+  final welcome = find.byType(WelcomeAnimation);
+  final home = find.byType(HomePage);
+  final prompt = find.text('¿Quién te');
+  final questionMark = find.text('?');
+  final tagline = find.text('La sorpresa comienza aquí.');
+
+  Finder inWelcome(Finder child) =>
+      find.descendant(of: welcome, matching: child);
+
+  double opacityOf(WidgetTester tester, Finder child) => tester
+      .widget<Opacity>(
+        find.ancestor(of: child, matching: find.byType(Opacity)).first,
+      )
+      .opacity;
+
+  testWidgets('reproduce la secuencia y espera a Firebase antes de entrar', (
     tester,
   ) async {
     final startup = Completer<void>();
     await tester.pumpWidget(TocoApp(initialize: () => startup.future));
 
-    expect(find.text('La sorpresa comienza aquí'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    final logo = inWelcome(find.byType(Image));
+    expect(welcome, findsOneWidget);
+    expect(opacityOf(tester, inWelcome(prompt)), closeTo(0, .0001));
+    expect(opacityOf(tester, logo), closeTo(0, .0001));
+    expect(opacityOf(tester, inWelcome(tagline)), closeTo(0, .0001));
+    expect(home, findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(opacityOf(tester, inWelcome(prompt)), closeTo(1, .0001));
+    expect(opacityOf(tester, logo), closeTo(0, .0001));
+
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(opacityOf(tester, logo), inExclusiveRange(.2, .8));
+
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(opacityOf(tester, logo), closeTo(1, .0001));
+    expect(opacityOf(tester, inWelcome(questionMark)), closeTo(1, .0001));
+    final originalCenter = tester.getCenter(logo);
+
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(opacityOf(tester, inWelcome(prompt)), closeTo(0, .0001));
+    expect(opacityOf(tester, inWelcome(questionMark)), closeTo(0, .0001));
+    expect(tester.getCenter(logo).dy, lessThan(originalCenter.dy));
+    expect(opacityOf(tester, inWelcome(tagline)), closeTo(0, .0001));
+
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(opacityOf(tester, inWelcome(tagline)), closeTo(1, .0001));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(home, findsNothing);
+    expect(opacityOf(tester, inWelcome(tagline)), closeTo(1, .0001));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
 
     startup.complete();
     await tester.pumpAndSettle();
-
-    expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.text('Reintentar'), findsNothing);
+    expect(home, findsOneWidget);
+    expect(welcome, findsNothing);
   });
 
-  testWidgets('permite reintentar un arranque fallido en pantalla pequeña', (
+  testWidgets('transita al inicio al completar la bienvenida y no la repite', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(320, 360));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    tester.platformDispatcher.textScaleFactorTestValue = 2;
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    var attempts = 0;
+    await tester.pumpWidget(TocoApp(initialize: () async {}));
+    await tester.pump(const Duration(milliseconds: 2800));
+    expect(welcome, findsOneWidget);
+    expect(home, findsNothing);
 
-    await tester.pumpWidget(
-      TocoApp(
-        initialize: () async {
-          attempts++;
-          if (attempts == 1) throw StateError('Fallo simulado');
-        },
+    await tester.pump(const Duration(milliseconds: 151));
+    expect(welcome, findsOneWidget);
+    expect(home, findsOneWidget);
+    expect(opacityOf(tester, inWelcome(tagline)), closeTo(1, .0001));
+
+    await tester.pump(WelcomeAnimation.transitionDuration);
+    await tester.pumpAndSettle();
+    expect(welcome, findsNothing);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(builder: (_) => const Text('Otra pantalla')),
       ),
     );
     await tester.pumpAndSettle();
-
-    expect(find.text('No se pudo iniciar Tocó.'), findsOneWidget);
-    final retry = find.text('Reintentar');
-    await tester.ensureVisible(retry);
-    await tester.tap(retry);
+    navigator.pop();
     await tester.pumpAndSettle();
+    expect(home, findsOneWidget);
+    expect(welcome, findsNothing);
+  });
 
-    expect(attempts, 2);
-    expect(retry, findsNothing);
+  testWidgets(
+    'muestra el fallo y permite reintentar sin repetir la animación',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 260);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final firstAttempt = Completer<void>();
+      final retryAttempt = Completer<void>();
+      var attempts = 0;
+      await tester.pumpWidget(
+        TocoApp(
+          initialize: () =>
+              ++attempts == 1 ? firstAttempt.future : retryAttempt.future,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      firstAttempt.completeError(StateError('Fallo simulado'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('No se pudo iniciar Tocó.'), findsOneWidget);
+      expect(home, findsNothing);
+      final retry = find.text('Reintentar');
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+
+      expect(attempts, 2);
+      expect(retry, findsNothing);
+      expect(welcome, findsNothing);
+      expect(home, findsNothing);
+
+      retryAttempt.complete();
+      await tester.pumpAndSettle();
+      expect(home, findsOneWidget);
+    },
+  );
+
+  testWidgets('respeta movimiento reducido y espera a Firebase', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final startup = Completer<void>();
+
+    await tester.pumpWidget(TocoApp(initialize: () => startup.future));
+    expect(welcome, findsNothing);
+    expect(tagline, findsOneWidget);
+    expect(home, findsNothing);
+
+    startup.complete();
+    await tester.pumpAndSettle();
+    expect(home, findsOneWidget);
+    expect(welcome, findsNothing);
+  });
+
+  testWidgets('se adapta a pantallas pequeñas con texto al 200 %', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(280, 360);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final startup = Completer<void>();
+
+    await tester.pumpWidget(TocoApp(initialize: () => startup.future));
+    await tester.pump(const Duration(milliseconds: 1400));
+    expect(opacityOf(tester, inWelcome(prompt)), closeTo(1, .0001));
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(360, 232);
+    await tester.pump(const Duration(milliseconds: 1400));
+    expect(opacityOf(tester, inWelcome(tagline)), closeTo(1, .0001));
+    expect(tester.takeException(), isNull);
+
+    startup.complete();
+    await tester.pumpAndSettle();
+    expect(home, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
