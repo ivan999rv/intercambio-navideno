@@ -2,13 +2,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../shared/widgets/brand_header.dart';
 import '../../shared/widgets/centered_content.dart';
-import '../home/home_page.dart';
+import '../auth/controllers/auth_controller.dart';
+import '../auth/screens/auth_flow.dart';
 import '../welcome/welcome_animation.dart';
 
 class StartupPage extends StatefulWidget {
-  const StartupPage({required this.initialize, super.key});
+  const StartupPage({
+    required this.initialize,
+    required this.createSession,
+    super.key,
+  });
 
   final Future<void> Function() initialize;
+  final AuthController Function() createSession;
 
   @override
   State<StartupPage> createState() => _StartupPageState();
@@ -16,13 +22,14 @@ class StartupPage extends StatefulWidget {
 
 class _StartupPageState extends State<StartupPage> {
   late Future<void> _startup;
+  AuthController? _session;
   bool _welcomeComplete = false;
   bool _skipWelcome = false;
 
   @override
   void initState() {
     super.initState();
-    _startup = Future<void>.sync(widget.initialize);
+    _startup = _initialize();
   }
 
   @override
@@ -35,10 +42,21 @@ class _StartupPageState extends State<StartupPage> {
     setState(() => _welcomeComplete = true);
   }
 
+  Future<void> _initialize() async {
+    await widget.initialize();
+    if (mounted) _session = widget.createSession();
+  }
+
+  @override
+  void dispose() {
+    _session?.dispose();
+    super.dispose();
+  }
+
   void _retry() {
     setState(() {
       _skipWelcome = true;
-      _startup = Future<void>.sync(widget.initialize);
+      _startup = _initialize();
     });
   }
 
@@ -68,7 +86,7 @@ class _StartupPageState extends State<StartupPage> {
       }
 
       if (_welcomeComplete || _skipWelcome) {
-        return const HomePage(key: ValueKey('home'));
+        return AuthFlow(controller: _session!, key: const ValueKey('auth'));
       }
     }
 

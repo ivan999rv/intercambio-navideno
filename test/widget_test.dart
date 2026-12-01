@@ -2,9 +2,18 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intercambio_navideno/app/toco_app.dart';
+import 'package:intercambio_navideno/features/auth/controllers/auth_controller.dart';
 import 'package:intercambio_navideno/features/home/home_page.dart';
 import 'package:intercambio_navideno/features/welcome/welcome_animation.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_auth_repository.dart';
+
+TocoApp _toco({required Future<void> Function() initialize}) => TocoApp(
+  initialize: initialize,
+  createSession: () =>
+      AuthController(FakeAuthRepository(initialUser: verifiedUser)),
+);
 
 void main() {
   final welcome = find.byType(WelcomeAnimation);
@@ -26,7 +35,7 @@ void main() {
     tester,
   ) async {
     final startup = Completer<void>();
-    await tester.pumpWidget(TocoApp(initialize: () => startup.future));
+    await tester.pumpWidget(_toco(initialize: () => startup.future));
 
     final logo = inWelcome(find.byType(Image));
     expect(welcome, findsOneWidget);
@@ -69,7 +78,7 @@ void main() {
   testWidgets('transita al inicio al completar la bienvenida y no la repite', (
     tester,
   ) async {
-    await tester.pumpWidget(TocoApp(initialize: () async {}));
+    await tester.pumpWidget(_toco(initialize: () async {}));
     await tester.pump(const Duration(milliseconds: 2800));
     expect(welcome, findsOneWidget);
     expect(home, findsNothing);
@@ -109,7 +118,7 @@ void main() {
       final retryAttempt = Completer<void>();
       var attempts = 0;
       await tester.pumpWidget(
-        TocoApp(
+        _toco(
           initialize: () =>
               ++attempts == 1 ? firstAttempt.future : retryAttempt.future,
         ),
@@ -144,7 +153,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final startup = Completer<void>();
 
-    await tester.pumpWidget(TocoApp(initialize: () => startup.future));
+    await tester.pumpWidget(_toco(initialize: () => startup.future));
     expect(welcome, findsNothing);
     expect(tagline, findsOneWidget);
     expect(home, findsNothing);
@@ -166,7 +175,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final startup = Completer<void>();
 
-    await tester.pumpWidget(TocoApp(initialize: () => startup.future));
+    await tester.pumpWidget(_toco(initialize: () => startup.future));
     await tester.pump(const Duration(milliseconds: 1400));
     expect(opacityOf(tester, inWelcome(prompt)), closeTo(1, .0001));
     expect(tester.takeException(), isNull);

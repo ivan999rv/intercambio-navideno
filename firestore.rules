@@ -1,0 +1,42 @@
+rules_version = '2';
+
+// users/{uid}: perfil privado de una cuenta con correo verificado.
+// uid y createdAt son inmutables. photoUrl es opcional.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isVerifiedOwner(uid) {
+      return request.auth != null &&
+        request.auth.uid == uid &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isValidProfile(profile, uid) {
+      let required = ['uid', 'displayName', 'email', 'createdAt', 'updatedAt'];
+      return profile.keys().hasAll(required) &&
+        profile.keys().hasOnly(required.concat(['photoUrl'])) &&
+        profile.uid is string && profile.uid == uid &&
+        profile.displayName is string && profile.displayName.size() <= 120 &&
+        profile.email is string && profile.email.size() > 0 &&
+        profile.email.size() <= 254 && profile.email == request.auth.token.email &&
+        profile.createdAt is timestamp && profile.updatedAt is timestamp &&
+        profile.createdAt <= profile.updatedAt &&
+        (!('photoUrl' in profile) || (
+          profile.photoUrl is string && profile.photoUrl.size() <= 2048 &&
+          profile.photoUrl.matches('^https://[^/?#\\s@]+([/?#][^\\s]*)?$')
+        ));
+    }
+
+    match /users/{uid} {
+      allow get: if isVerifiedOwner(uid);
+      allow create: if isVerifiedOwner(uid) &&
+        isValidProfile(request.resource.data, uid) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isVerifiedOwner(uid) &&
+        isValidProfile(request.resource.data, uid) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+    }
+  }
+}

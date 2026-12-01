@@ -7,6 +7,7 @@ abstract final class TocoTheme {
 
   static final ThemeData light = ThemeData(
     useMaterial3: true,
+    visualDensity: VisualDensity.standard,
     colorScheme: ColorScheme.fromSeed(seedColor: _red).copyWith(
       primary: _red,
       onPrimary: Colors.white,
