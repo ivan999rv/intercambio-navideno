@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import '../../features/auth/controllers/auth_controller.dart';
 import '../../features/auth/repositories/firestore_profile_repository.dart';
 import '../../features/auth/services/firebase_auth_service.dart';
+import '../../features/groups/repositories/workspace_repository.dart';
 import '../../firebase_options.dart';
+import 'firestore_workspace_repository.dart';
 
 const useFirebaseEmulators = bool.fromEnvironment('TOCO_USE_EMULATORS');
 Future<void>? _emulatorSetup;
@@ -50,3 +52,7 @@ AuthController createAuthController() => AuthController(
       ? FirestoreProfileRepository(FirebaseFirestore.instance)
       : null,
 );
+
+WorkspaceRepository? createWorkspaceRepository() => useFirebaseEmulators
+    ? FirestoreWorkspaceRepository(FirebaseFirestore.instance)
+    : null;

@@ -1,20 +1,33 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../shared/widgets/brand_header.dart';
 import '../../shared/widgets/centered_content.dart';
 import '../auth/controllers/auth_controller.dart';
 import '../auth/screens/auth_flow.dart';
+import '../groups/repositories/workspace_repository.dart';
+import '../invitations/services/invitation_platform.dart';
+import '../invitations/services/pending_invitation.dart';
 import '../welcome/welcome_animation.dart';
 
 class StartupPage extends StatefulWidget {
   const StartupPage({
     required this.initialize,
     required this.createSession,
+    this.createWorkspace,
+    this.initialInvitationUri,
+    this.loadInitialInvitation,
+    this.invitationStore,
     super.key,
   });
 
   final Future<void> Function() initialize;
   final AuthController Function() createSession;
+  final WorkspaceRepository? Function()? createWorkspace;
+  final Uri? initialInvitationUri;
+  final Future<Uri?> Function()? loadInitialInvitation;
+  final PendingInvitationStore? invitationStore;
 
   @override
   State<StartupPage> createState() => _StartupPageState();
@@ -23,12 +36,22 @@ class StartupPage extends StatefulWidget {
 class _StartupPageState extends State<StartupPage> {
   late Future<void> _startup;
   AuthController? _session;
+  WorkspaceRepository? _workspace;
+  late final PendingInvitationController _pendingInvitation;
+  late final Future<void> _invitationReady;
+  late final void Function() _stopWatching;
   bool _welcomeComplete = false;
   bool _skipWelcome = false;
 
   @override
   void initState() {
     super.initState();
+    _pendingInvitation = PendingInvitationController(widget.invitationStore)
+      ..addListener(_bindInvitation);
+    _stopWatching = watchInvitationLinks(
+      (uri) => unawaited(_pendingInvitation.capture(uri)),
+    );
+    _invitationReady = _prepareInvitation();
     _startup = _initialize();
   }
 
@@ -38,17 +61,39 @@ class _StartupPageState extends State<StartupPage> {
     _skipWelcome = MediaQuery.disableAnimationsOf(context) || _skipWelcome;
   }
 
+  Future<void> _prepareInvitation() async {
+    final initial =
+        widget.initialInvitationUri ??
+        await widget.loadInitialInvitation?.call();
+    await _pendingInvitation.restored;
+    if (initial != null) await _pendingInvitation.capture(initial);
+  }
+
+  void _bindInvitation() {
+    final session = _session;
+    if (session != null &&
+        (session.stage == AuthStage.verification ||
+            session.stage == AuthStage.signedIn)) {
+      _pendingInvitation.bind(session.user!.uid);
+    }
+  }
+
   void _finishWelcome() {
     setState(() => _welcomeComplete = true);
   }
 
   Future<void> _initialize() async {
-    await widget.initialize();
-    if (mounted) _session = widget.createSession();
+    await Future.wait([widget.initialize(), _invitationReady]);
+    if (!mounted) return;
+    _workspace = widget.createWorkspace?.call();
+    _session = widget.createSession()..addListener(_bindInvitation);
+    _bindInvitation();
   }
 
   @override
   void dispose() {
+    _stopWatching();
+    _pendingInvitation.dispose();
     _session?.dispose();
     super.dispose();
   }
@@ -86,7 +131,12 @@ class _StartupPageState extends State<StartupPage> {
       }
 
       if (_welcomeComplete || _skipWelcome) {
-        return AuthFlow(controller: _session!, key: const ValueKey('auth'));
+        return AuthFlow(
+          controller: _session!,
+          workspace: _workspace,
+          pendingInvitation: _pendingInvitation,
+          key: const ValueKey('auth'),
+        );
       }
     }
 

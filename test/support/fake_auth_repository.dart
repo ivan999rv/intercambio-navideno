@@ -40,7 +40,7 @@ class FakeAuthRepository implements AuthRepository {
     yield* _changes.stream;
   }
 
-  void _setUser(AuthUser? user) {
+  void setUser(AuthUser? user) {
     _user = user;
     _changes.add(user);
   }
@@ -51,7 +51,7 @@ class FakeAuthRepository implements AuthRepository {
     final gate = signInGate;
     if (gate != null) await gate.future;
     if (failsSignIn) throw const AuthFailure('Revisa tus datos.');
-    _setUser(verifiedUser);
+    setUser(verifiedUser);
   }
 
   @override
@@ -60,7 +60,7 @@ class FakeAuthRepository implements AuthRepository {
     if (failsRegistration) {
       throw const AuthFailure('No se pudo crear esta cuenta.');
     }
-    _setUser(
+    setUser(
       AuthUser(uid: verifiedUser.uid, email: email, emailVerified: false),
     );
   }
@@ -68,7 +68,7 @@ class FakeAuthRepository implements AuthRepository {
   @override
   Future<void> updateDisplayName(String name) async {
     final user = _user!;
-    _setUser(
+    setUser(
       AuthUser(
         uid: user.uid,
         email: user.email,
@@ -92,7 +92,7 @@ class FakeAuthRepository implements AuthRepository {
 
   @override
   Future<AuthUser?> refreshSession() async {
-    if (verifiedOnRefresh) _setUser(verifiedUser);
+    if (verifiedOnRefresh) setUser(verifiedUser);
     return _user;
   }
 
@@ -104,6 +104,6 @@ class FakeAuthRepository implements AuthRepository {
   @override
   Future<void> signOut() async {
     signOutRequests++;
-    _setUser(null);
+    setUser(null);
   }
 }

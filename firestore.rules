@@ -38,5 +38,245 @@ service cloud.firestore {
           .hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) &&
         request.resource.data.updatedAt == request.time;
     }
+
+    // La autoridad es groups/{groupId}/members/{uid}. El índice personal
+    // se usa para encontrar grupos y se escribe junto con la membresía.
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function groupPath(groupId) {
+      return /databases/$(database)/documents/groups/$(groupId);
+    }
+
+    function memberPath(groupId, uid) {
+      return /databases/$(database)/documents/groups/$(groupId)/members/$(uid);
+    }
+
+    function indexPath(groupId, uid) {
+      return /databases/$(database)/documents/users/$(uid)/memberships/$(groupId);
+    }
+
+    function codePath(code) {
+      return /databases/$(database)/documents/inviteCodes/$(code);
+    }
+
+    function invitePath(groupId, code) {
+      return /databases/$(database)/documents/groups/$(groupId)/invites/$(code);
+    }
+
+    function isMember(groupId) {
+      return verified() && exists(memberPath(groupId, request.auth.uid));
+    }
+
+    function canManage(groupId) {
+      return verified() &&
+        get(memberPath(groupId, request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function isGroupOwner(groupId) {
+      return verified() &&
+        get(memberPath(groupId, request.auth.uid)).data.role == 'owner';
+    }
+
+    function validGroupId(value) {
+      return value is string && value.matches('^[a-zA-Z0-9]{20}$');
+    }
+
+    function validCode(value) {
+      return value is string && value.matches('^[A-Z2-7]{26}$');
+    }
+
+    function validTitle(data) {
+      return data.name is string && data.name.size() >= 1 &&
+        data.name.size() <= 80 && data.name.matches('.*[^\\s].*') &&
+        data.description is string && data.description.size() <= 500;
+    }
+
+    function validGroup(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'description', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'name', 'description', 'createdAt', 'updatedAt']) &&
+        validTitle(data) && data.ownerUid is string &&
+        data.createdAt is timestamp && data.updatedAt is timestamp &&
+        data.createdAt <= data.updatedAt;
+    }
+
+    function validMember(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'joinedAt']) &&
+        data.uid == uid && data.displayName is string &&
+        data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['owner', 'admin', 'member'] && data.joinedAt is timestamp;
+    }
+
+    function validIndex(data, groupId) {
+      return data.keys().hasAll(['groupId', 'joinedAt']) &&
+        data.keys().hasOnly(['groupId', 'joinedAt', 'inviteCode']) &&
+        data.groupId == groupId && data.joinedAt is timestamp &&
+        (!('inviteCode' in data) || validCode(data.inviteCode));
+    }
+
+    function createsOwner(groupId, uid) {
+      let group = getAfter(groupPath(groupId)).data;
+      return !exists(groupPath(groupId)) && group.ownerUid == uid &&
+        group.createdAt == request.time;
+    }
+
+    function memberCreated(groupId, uid, role) {
+      let member = getAfter(memberPath(groupId, uid)).data;
+      return member.uid == uid && member.role == role &&
+        member.joinedAt == request.time;
+    }
+
+    function codeUsed(groupId, code) {
+      let before = get(codePath(code)).data;
+      let after = getAfter(codePath(code)).data;
+      return before.groupId == groupId && before.status == 'active' &&
+        before.expiresAt > request.time && after.status == 'used';
+    }
+
+    function usedBy(groupId, code, uid) {
+      let invite = getAfter(invitePath(groupId, code)).data;
+      return invite.usedBy == uid && invite.usedAt == request.time;
+    }
+
+    function mayCreateMembership(groupId, uid) {
+      let data = request.resource.data;
+      let index = getAfter(indexPath(groupId, uid)).data;
+      return data.joinedAt == request.time &&
+        index.groupId == groupId && index.joinedAt == request.time &&
+        ((data.role == 'owner' && !('inviteCode' in index) && createsOwner(groupId, uid)) ||
+         (data.role == 'member' && validCode(index.inviteCode) &&
+          codeUsed(groupId, index.inviteCode) && usedBy(groupId, index.inviteCode, uid)));
+    }
+
+    match /users/{uid}/memberships/{groupId} {
+      allow get, list: if isVerifiedOwner(uid);
+      allow create: if isVerifiedOwner(uid) && validGroupId(groupId) &&
+        validIndex(request.resource.data, groupId) &&
+        request.resource.data.joinedAt == request.time &&
+        !exists(memberPath(groupId, uid)) &&
+        (('inviteCode' in request.resource.data && memberCreated(groupId, uid, 'member')) ||
+         (!('inviteCode' in request.resource.data) && memberCreated(groupId, uid, 'owner')));
+      allow delete: if isVerifiedOwner(uid) &&
+        exists(memberPath(groupId, uid)) && !existsAfter(memberPath(groupId, uid));
+    }
+
+    match /groups/{groupId} {
+      allow get: if isMember(groupId);
+      allow create: if verified() && validGroupId(groupId) &&
+        validGroup(request.resource.data) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        memberCreated(groupId, request.auth.uid, 'owner') &&
+        getAfter(indexPath(groupId, request.auth.uid)).data.joinedAt == request.time;
+      allow update: if canManage(groupId) && validGroup(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'description', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+
+      match /members/{uid} {
+        // Una cuenta puede comprobar únicamente su propia membresía pendiente.
+        allow get: if isVerifiedOwner(uid) || isMember(groupId);
+        allow list: if isMember(groupId);
+        allow create: if isVerifiedOwner(uid) &&
+          validMember(request.resource.data, uid) && mayCreateMembership(groupId, uid);
+        allow update: if isGroupOwner(groupId) && resource.data.role != 'owner' &&
+          validMember(request.resource.data, uid) &&
+          request.resource.data.role in ['member', 'admin'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']);
+        allow delete: if isVerifiedOwner(uid) && resource.data.role != 'owner' &&
+          exists(indexPath(groupId, uid)) && !existsAfter(indexPath(groupId, uid));
+      }
+
+      match /invites/{code} {
+        allow get, list: if canManage(groupId);
+        allow create: if canManage(groupId) && validCode(code) &&
+          validInviteHistory(request.resource.data) &&
+          request.resource.data.issuerUid == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          !('usedBy' in request.resource.data) &&
+          !exists(codePath(code)) &&
+          getAfter(codePath(code)).data.groupId == groupId &&
+          getAfter(codePath(code)).data.status == 'active';
+        allow update: if verified() && validInviteHistory(request.resource.data) &&
+          !('usedBy' in resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['usedBy', 'usedAt']) &&
+          request.resource.data.usedBy == request.auth.uid &&
+          request.resource.data.usedAt == request.time && codeUsed(groupId, code);
+      }
+
+      match /exchanges/{exchangeId} {
+        allow get, list: if isMember(groupId);
+        allow create: if canManage(groupId) && validExchange(request.resource.data) &&
+          request.resource.data.creatorUid == request.auth.uid &&
+          request.resource.data.status == 'draft' &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if canManage(groupId) && validExchange(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          request.resource.data.updatedAt == request.time &&
+          ((resource.data.status == 'draft' && request.resource.data.status == 'open') ||
+           (resource.data.status == 'open' && request.resource.data.status == 'closed'));
+      }
+    }
+
+    function validExchange(data) {
+      let required = ['name', 'description', 'creatorUid', 'date', 'status', 'createdAt', 'updatedAt'];
+      return data.keys().hasAll(required) &&
+        data.keys().hasOnly(required.concat(['budgetCents'])) &&
+        validTitle(data) && data.creatorUid is string && data.date is timestamp &&
+        data.status in ['draft', 'open', 'closed', 'drawn', 'finished'] &&
+        data.createdAt is timestamp && data.updatedAt is timestamp &&
+        data.createdAt <= data.updatedAt &&
+        (!('budgetCents' in data) ||
+          (data.budgetCents is int && data.budgetCents > 0 && data.budgetCents <= 100000000));
+    }
+
+    function validInviteHistory(data) {
+      return data.keys().hasAll(['issuerUid', 'createdAt']) &&
+        data.keys().hasOnly(['issuerUid', 'createdAt', 'usedBy', 'usedAt']) &&
+        data.issuerUid is string && data.createdAt is timestamp &&
+        ((!('usedBy' in data) && !('usedAt' in data)) ||
+         ('usedBy' in data && 'usedAt' in data &&
+          data.usedBy is string && data.usedAt is timestamp &&
+          data.usedAt >= data.createdAt));
+    }
+
+    function validCodeDocument(data) {
+      return data.keys().hasAll(['groupId', 'expiresAt', 'status']) &&
+        data.keys().hasOnly(['groupId', 'expiresAt', 'status']) &&
+        validGroupId(data.groupId) && data.expiresAt is timestamp &&
+        data.status in ['active', 'used', 'revoked'];
+    }
+
+    function atomicRedemption(groupId, code, uid) {
+      let index = getAfter(indexPath(groupId, uid)).data;
+      return resource.data.expiresAt > request.time &&
+        !exists(memberPath(groupId, uid)) &&
+        memberCreated(groupId, uid, 'member') && index.inviteCode == code &&
+        index.joinedAt == request.time && usedBy(groupId, code, uid);
+    }
+
+    match /inviteCodes/{code} {
+      // Solo lectura puntual para quien posee el código. Sin nombres ni UIDs.
+      allow get: if verified() && validCode(code);
+      allow create: if validCode(code) && validCodeDocument(request.resource.data) &&
+        canManage(request.resource.data.groupId) &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.expiresAt > request.time &&
+        request.resource.data.expiresAt <= request.time + duration.value(2, 'd') &&
+        getAfter(invitePath(request.resource.data.groupId, code)).data.issuerUid == request.auth.uid &&
+        getAfter(invitePath(request.resource.data.groupId, code)).data.createdAt == request.time;
+      allow update: if verified() && validCodeDocument(request.resource.data) &&
+        resource.data.status == 'active' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+        ((request.resource.data.status == 'revoked' && canManage(resource.data.groupId)) ||
+         (request.resource.data.status == 'used' &&
+          atomicRedemption(resource.data.groupId, code, request.auth.uid)));
+    }
+
   }
 }

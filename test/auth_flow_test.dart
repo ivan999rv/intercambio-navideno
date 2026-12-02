@@ -166,6 +166,8 @@ void main() {
     auth.signInGate!.complete();
     await tester.pumpAndSettle();
     expect(find.byType(HomePage), findsOneWidget);
+    await _tap(tester, 'Perfil');
+    await tester.pumpAndSettle();
     await _tap(tester, 'Cerrar sesión');
     await tester.pumpAndSettle();
     expect(auth.signOutRequests, 1);

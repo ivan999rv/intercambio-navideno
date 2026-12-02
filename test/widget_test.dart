@@ -92,7 +92,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(welcome, findsNothing);
 
-    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final navigator = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
+    );
     unawaited(
       navigator.push<void>(
         MaterialPageRoute<void>(builder: (_) => const Text('Otra pantalla')),

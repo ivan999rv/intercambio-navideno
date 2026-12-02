@@ -1,59 +1,33 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../auth/controllers/auth_controller.dart';
-import '../auth/models/user_profile.dart';
-import '../auth/widgets/auth_form_frame.dart';
-import '../auth/widgets/auth_link.dart';
-import '../auth/widgets/auth_notices.dart';
+import '../groups/repositories/workspace_repository.dart';
+import 'dashboard_page.dart';
 
-class HomePage extends StatelessWidget {
-  const HomePage({required this.controller, super.key});
+class HomePage extends StatefulWidget {
+  const HomePage({required this.controller, this.repository, super.key});
 
   final AuthController controller;
+  final WorkspaceRepository? repository;
 
   @override
-  Widget build(BuildContext context) {
-    final user = controller.user!;
-    final name = user.displayName?.trim();
-    final title = name == null || name.isEmpty ? '¡Hola!' : '¡Hola, $name!';
-    final photoUrl = UserProfile.httpsPhotoUrl(user.photoUrl);
-    return AuthFormFrame(
-      title: title,
-      children: [
-        if (photoUrl != null)
-          Center(
-            child: ClipOval(
-              child: Image.network(
-                photoUrl,
-                width: 72,
-                height: 72,
-                fit: BoxFit.cover,
-                semanticLabel: 'Foto de perfil',
-                webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
-                errorBuilder: (context, error, stack) =>
-                    const SizedBox.shrink(),
-              ),
-            ),
-          ),
-        const Text(
-          'Te damos la bienvenida a Tocó.',
-          textAlign: TextAlign.center,
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  final _navigator = GlobalKey<NavigatorState>();
+
+  @override
+  Widget build(BuildContext context) => NavigatorPopHandler<Object?>(
+    onPopWithResult: (value) => _navigator.currentState?.pop(value),
+    child: Navigator(
+      key: _navigator,
+      onGenerateRoute: (_) => MaterialPageRoute<void>(
+        builder: (_) => DashboardPage(
+          controller: widget.controller,
+          repository: widget.repository,
         ),
-        const SizedBox(height: 24),
-        AuthNotices(message: controller.message, busy: controller.busy),
-        if (controller.profileMessage case final message?) ...[
-          AuthNotices(message: message, busy: controller.savingProfile),
-          AuthLink(
-            label: 'Reintentar guardar perfil',
-            onPressed: controller.savingProfile ? null : controller.syncProfile,
-          ),
-        ],
-        OutlinedButton(
-          onPressed: controller.busy ? null : controller.signOut,
-          style: OutlinedButton.styleFrom(minimumSize: const Size(48, 52)),
-          child: const Text('Cerrar sesión', textAlign: TextAlign.center),
-        ),
-      ],
-    );
-  }
+      ),
+    ),
+  );
 }
