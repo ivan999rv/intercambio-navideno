@@ -1,0 +1,220 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../../dependents/repositories/dependents_repository.dart';
+import '../../groups/repositories/workspace_repository.dart';
+import '../models/draw_restriction.dart';
+import '../models/exchange_participation.dart';
+import 'exchange_participation_repository.dart';
+
+typedef _Candidate = ({ExchangeParticipant person, Timestamp sourceAt});
+
+class FirestoreExchangeParticipationRepository
+    implements ExchangeParticipationRepository {
+  const FirestoreExchangeParticipationRepository(this._db, this._dependents);
+
+  final FirebaseFirestore _db;
+  final DependentsRepository _dependents;
+  static const _server = GetOptions(source: Source.server);
+
+  DocumentReference<Map<String, dynamic>> _group(String id) =>
+      _db.collection('groups').doc(id);
+
+  CollectionReference<Map<String, dynamic>> _registrations(
+    String groupId,
+    String exchangeId,
+  ) =>
+      _group(groupId)
+          .collection('exchanges')
+          .doc(exchangeId)
+          .collection('participants');
+
+  CollectionReference<Map<String, dynamic>> _restrictions(
+    String groupId,
+    String exchangeId,
+  ) =>
+      _group(groupId)
+          .collection('exchanges')
+          .doc(exchangeId)
+          .collection('restrictions');
+
+  Future<Map<String, _Candidate>> _eligible(String groupId) async {
+    final (members, dependents) = await (
+      _group(groupId).collection('members').get(_server),
+      _dependents.listGroupParticipants(groupId),
+    ).wait;
+    final people =
+        [
+          for (final doc in members.docs)
+            (
+              person: ExchangeParticipant(
+                sourceId: doc.id,
+                ownerUid: doc.id,
+                displayName: doc['displayName'] as String,
+                kind: ExchangeParticipantKind.account,
+              ),
+              sourceAt: doc['joinedAt'] as Timestamp,
+            ),
+          for (final person in dependents)
+            (
+              person: ExchangeParticipant(
+                sourceId: person.id,
+                ownerUid: person.guardianUid,
+                displayName: person.displayName,
+                kind: ExchangeParticipantKind.linked,
+              ),
+              sourceAt: Timestamp.fromDate(person.linkedAt),
+            ),
+        ]..sort(
+          (a, b) => a.person.displayName.toLowerCase().compareTo(
+            b.person.displayName.toLowerCase(),
+          ),
+        );
+    return {for (final person in people) person.person.id: person};
+  }
+
+  @override
+  Future<ExchangeRoster> loadRoster(String groupId, String exchangeId) async {
+    final (eligible, saved) = await (
+      _eligible(groupId),
+      _registrations(groupId, exchangeId).get(_server),
+    ).wait;
+    final current = saved.docs.where(
+      (doc) => eligible[doc.id]?.sourceAt == doc['sourceAt'],
+    );
+    final versions = <String, String>{};
+    for (final doc in current) {
+      final stamp = doc['registeredAt'] as Timestamp;
+      versions[doc.id] = '${stamp.seconds}:${stamp.nanoseconds}';
+    }
+    return ExchangeRoster(
+      eligible.values.map((item) => item.person).toList(),
+      versions.keys.toSet(),
+      registrationVersions: versions,
+    );
+  }
+
+  @override
+  Future<Set<DrawRestriction>> listRestrictions(
+    String groupId,
+    String exchangeId,
+  ) async {
+    final result = await _restrictions(groupId, exchangeId).get(_server);
+    return {
+      for (final doc in result.docs)
+        (
+          giverId: doc['giverId'] as String,
+          recipientId: doc['recipientId'] as String,
+        ),
+    };
+  }
+
+  @override
+  Future<void> addRestrictions(
+    String groupId,
+    String exchangeId,
+    Set<DrawRestriction> restrictions,
+  ) async {
+    final collection = _restrictions(groupId, exchangeId);
+    final batch = _db.batch();
+    for (final restriction in restrictions) {
+      batch.set(collection.doc(restriction.documentId), {
+        'giverId': restriction.giverId,
+        'recipientId': restriction.recipientId,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  @override
+  Future<void> removeRestriction(
+    String groupId,
+    String exchangeId,
+    DrawRestriction restriction,
+  ) => _restrictions(groupId, exchangeId).doc(restriction.documentId).delete();
+
+  @override
+  Future<void> saveSelection(
+    String groupId,
+    String exchangeId, {
+    required Set<String> add,
+    required Set<String> remove,
+  }) async {
+    final eligible = add.isEmpty
+        ? <String, _Candidate>{}
+        : await _eligible(groupId);
+    if (!add.every(eligible.containsKey)) {
+      throw const WorkspaceFailure(
+        'Cambió la lista de personas disponibles. Revisa la selección.',
+      );
+    }
+    final registrations = _registrations(groupId, exchangeId);
+    // Firestore rules enforce eligibility at commit. Individual writes keep
+    // each authorization below the rules lookup limit when selecting all.
+    for (final id in add) {
+      final candidate = eligible[id]!;
+      final reference = registrations.doc(id);
+      await _db.runTransaction((tx) async {
+        final saved = await tx.get(reference);
+        if (saved.data()?['sourceAt'] == candidate.sourceAt) return;
+        tx.set(reference, {
+          'kind': candidate.person.kind.name,
+          'sourceId': candidate.person.sourceId,
+          'ownerUid': candidate.person.ownerUid,
+          'sourceAt': candidate.sourceAt,
+          'registeredAt': FieldValue.serverTimestamp(),
+        });
+      });
+    }
+    for (final id in remove) {
+      await registrations.doc(id).delete();
+    }
+  }
+
+  @override
+  Future<GiftPreferences> loadPreferences(
+    String groupId,
+    String exchangeId,
+    String participantId,
+  ) async {
+    final entry = _registrations(groupId, exchangeId).doc(participantId);
+    final (registration, document) = await (
+      entry.get(_server),
+      entry.collection('private').doc('preferences').get(_server),
+    ).wait;
+    final data = document.data();
+    if (!registration.exists ||
+        data == null ||
+        data['registeredAt'] != registration['registeredAt']) {
+      return const GiftPreferences();
+    }
+    return GiftPreferences(
+      likes: data['likes'] as String,
+      preferences: data['preferences'] as String,
+      ideas: data['ideas'] as String,
+    );
+  }
+
+  @override
+  Future<void> savePreferences(
+    String groupId,
+    String exchangeId,
+    String participantId,
+    GiftPreferences preferences,
+  ) => _db.runTransaction((tx) async {
+    final entry = _registrations(groupId, exchangeId).doc(participantId);
+    final registration = await tx.get(entry);
+    if (!registration.exists) {
+      throw const WorkspaceFailure(
+        'Esta persona ya no está registrada en el intercambio.',
+      );
+    }
+    tx.set(entry.collection('private').doc('preferences'), {
+      'likes': preferences.likes.trim(),
+      'preferences': preferences.preferences.trim(),
+      'ideas': preferences.ideas.trim(),
+      'registeredAt': registration['registeredAt'],
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  });
+}

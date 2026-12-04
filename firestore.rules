@@ -53,6 +53,75 @@ service cloud.firestore {
       return /databases/$(database)/documents/groups/$(groupId)/members/$(uid);
     }
 
+    function dependentPath(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/dependents/$(id);
+    }
+
+    function linkedPath(groupId, id) {
+      return /databases/$(database)/documents/groups/$(groupId)/linkedParticipants/$(id);
+    }
+
+    function linkedNamePath(groupId, id) {
+      return /databases/$(database)/documents/groups/$(groupId)/linkedParticipants/$(id)/details/profile;
+    }
+
+    function validDependent(data, uid) {
+      let fields = ['guardianUid', 'displayName', 'active', 'createdAt', 'updatedAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields.concat(['age'])) &&
+        data.guardianUid == uid &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.displayName.matches('.*[^\\s\\p{Z}].*') &&
+        data.active is bool && data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.createdAt <= data.updatedAt &&
+        (!('age' in data) || (data.age is int && data.age >= 0 && data.age <= 120));
+    }
+
+    match /users/{uid}/dependents/{dependentId} {
+      allow get, list: if isVerifiedOwner(uid);
+      allow create: if isVerifiedOwner(uid) && validGroupId(dependentId) &&
+        validDependent(request.resource.data, uid) && request.resource.data.active &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isVerifiedOwner(uid) && resource.data.active &&
+        validDependent(request.resource.data, uid) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'age', 'active', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+    }
+
+    function validLink(groupId, id, link) {
+      let fields = ['guardianUid', 'dependentId', 'membershipJoinedAt', 'linkedAt'];
+      return link.keys().hasAll(fields) && link.keys().hasOnly(fields) &&
+        link.guardianUid == request.auth.uid && validGroupId(link.dependentId) &&
+        id == link.guardianUid + '_' + link.dependentId &&
+        link.membershipJoinedAt is timestamp && link.linkedAt == request.time &&
+        link.membershipJoinedAt == getAfter(memberPath(groupId, link.guardianUid)).data.joinedAt;
+    }
+
+    function validPublishedName(groupId, link, data) {
+      let dependent = getAfter(dependentPath(link.guardianUid, link.dependentId)).data;
+      let fields = ['displayName', 'linkedAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields) &&
+        data.displayName == dependent.displayName && dependent.active == true &&
+        data.linkedAt == link.linkedAt &&
+        link.membershipJoinedAt == getAfter(memberPath(groupId, link.guardianUid)).data.joinedAt;
+    }
+
+    function mayPublishLinkedName(groupId, id) {
+      let link = getAfter(linkedPath(groupId, id)).data;
+      return isVerifiedOwner(link.guardianUid) &&
+        validPublishedName(groupId, link, request.resource.data);
+    }
+
+    function hasCurrentLinkedName(groupId, id) {
+      let link = get(linkedPath(groupId, id)).data;
+      let dependent = get(dependentPath(link.guardianUid, link.dependentId)).data;
+      // joinedAt distinguishes two memberships of the same tutor.
+      return dependent.active == true && dependent.displayName == resource.data.displayName &&
+        resource.data.linkedAt == link.linkedAt &&
+        link.membershipJoinedAt == get(memberPath(groupId, link.guardianUid)).data.joinedAt;
+    }
+
     function indexPath(groupId, uid) {
       return /databases/$(database)/documents/users/$(uid)/memberships/$(groupId);
     }
@@ -190,6 +259,24 @@ service cloud.firestore {
           exists(indexPath(groupId, uid)) && !existsAfter(indexPath(groupId, uid));
       }
 
+      match /linkedParticipants/{participantId} {
+        // The directory is listable by members. It contains no name or age.
+        allow get, list: if isMember(groupId);
+        allow create: if verified() && validLink(groupId, participantId, request.resource.data) &&
+          validPublishedName(groupId, request.resource.data, getAfter(linkedNamePath(groupId, participantId)).data);
+        allow update: if verified() && validLink(groupId, participantId, request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['membershipJoinedAt', 'linkedAt']) &&
+          request.resource.data.membershipJoinedAt != resource.data.membershipJoinedAt &&
+          validPublishedName(groupId, request.resource.data, getAfter(linkedNamePath(groupId, participantId)).data);
+
+        match /details/profile {
+          // A point read checks the current private profile and membership.
+          allow get: if isMember(groupId) && hasCurrentLinkedName(groupId, participantId);
+          allow create, update: if verified() && mayPublishLinkedName(groupId, participantId);
+        }
+      }
+
       match /invites/{code} {
         allow get, list: if canManage(groupId);
         allow create: if canManage(groupId) && validCode(code) &&
@@ -215,11 +302,41 @@ service cloud.firestore {
           request.resource.data.status == 'draft' &&
           request.resource.data.createdAt == request.time &&
           request.resource.data.updatedAt == request.time;
-        allow update: if canManage(groupId) && validExchange(request.resource.data) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        allow update: if canManage(groupId) && editableExchange(resource.data) &&
+          validExchange(request.resource.data) &&
           request.resource.data.updatedAt == request.time &&
-          ((resource.data.status == 'draft' && request.resource.data.status == 'open') ||
-           (resource.data.status == 'open' && request.resource.data.status == 'closed'));
+          validExchangeChange(resource.data, request.resource.data);
+
+        match /participants/{participantId} {
+          // The roster contains references only. Preferences are in a private document.
+          allow get, list: if isMember(groupId);
+          allow create: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
+            validRegistration(groupId, participantId, request.resource.data);
+          allow update: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sourceAt', 'registeredAt']) &&
+            request.resource.data.sourceAt != resource.data.sourceAt &&
+            validRegistration(groupId, participantId, request.resource.data);
+          allow delete: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId);
+
+          match /private/preferences {
+            allow get: if verified() && ownsEligibleRegistration(groupId, exchangeId, participantId, false);
+            allow create, update: if verified() && editableExchangeAfter(groupId, exchangeId) &&
+              ownsEligibleRegistration(groupId, exchangeId, participantId, true) &&
+              validGiftPreferences(groupId, exchangeId, participantId);
+          }
+        }
+
+        match /restrictions/{restrictionId} {
+          allow get, list: if canManage(groupId);
+          allow create: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
+            validDrawRestriction(groupId, exchangeId, restrictionId);
+          allow delete: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId);
+        }
+
+        // Reserved for an authoritative backend. Results have no client access here.
+        match /assignments/{giverId} {
+          allow read, write: if false;
+        }
       }
     }
 
@@ -228,11 +345,119 @@ service cloud.firestore {
       return data.keys().hasAll(required) &&
         data.keys().hasOnly(required.concat(['budgetCents'])) &&
         validTitle(data) && data.creatorUid is string && data.date is timestamp &&
-        data.status in ['draft', 'open', 'closed', 'drawn', 'finished'] &&
+        data.status in ['draft', 'open', 'closed', 'drawn', 'finished', 'canceled'] &&
         data.createdAt is timestamp && data.updatedAt is timestamp &&
         data.createdAt <= data.updatedAt &&
         (!('budgetCents' in data) ||
           (data.budgetCents is int && data.budgetCents > 0 && data.budgetCents <= 100000000));
+    }
+
+    function editableExchange(data) {
+      return data.status in ['draft', 'open', 'closed'];
+    }
+
+    function validExchangeChange(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return (after.status == before.status &&
+              changed.hasOnly(['name', 'description', 'date', 'budgetCents', 'updatedAt'])) ||
+        (changed.hasOnly(['status', 'updatedAt']) &&
+          (after.status == 'canceled' ||
+           (before.status == 'draft' && after.status == 'open') ||
+           (before.status == 'open' && after.status == 'closed')));
+    }
+
+    function exchangePath(groupId, exchangeId) {
+      return /databases/$(database)/documents/groups/$(groupId)/exchanges/$(exchangeId);
+    }
+
+    function registrationPath(groupId, exchangeId, participantId) {
+      return /databases/$(database)/documents/groups/$(groupId)/exchanges/$(exchangeId)/participants/$(participantId);
+    }
+
+    function editableExchangeAfter(groupId, exchangeId) {
+      return editableExchange(getAfter(exchangePath(groupId, exchangeId)).data);
+    }
+
+    function restrictionKey(id) {
+      return id.replace('%', '%25').replace('~', '%7E');
+    }
+
+    function validDrawParticipantId(id) {
+      return id is string && id.size() <= 157 && id.matches('^[^/]+$');
+    }
+
+    function activeLinkedRegistration(groupId, data, after) {
+      let link = sourceData(linkedPath(groupId, data.sourceId), after);
+      let dependent = sourceData(dependentPath(link.guardianUid, link.dependentId), after);
+      let guardian = sourceData(memberPath(groupId, link.guardianUid), after);
+      return link.guardianUid == data.ownerUid && link.linkedAt == data.sourceAt &&
+        link.membershipJoinedAt == guardian.joinedAt && dependent.active == true;
+    }
+
+    function isCurrentDrawRegistration(groupId, exchangeId, participantId) {
+      let data = getAfter(registrationPath(groupId, exchangeId, participantId)).data;
+      return (data.kind == 'account' && data.ownerUid == data.sourceId &&
+              getAfter(memberPath(groupId, data.sourceId)).data.joinedAt == data.sourceAt) ||
+        (data.kind == 'linked' && activeLinkedRegistration(groupId, data, true));
+    }
+
+    function validDrawRestriction(groupId, exchangeId, id) {
+      let data = request.resource.data;
+      let fields = ['giverId', 'recipientId', 'createdAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields) &&
+        validDrawParticipantId(data.giverId) && validDrawParticipantId(data.recipientId) &&
+        data.giverId != data.recipientId &&
+        id == restrictionKey(data.giverId) + '~' + restrictionKey(data.recipientId) &&
+        data.createdAt == request.time &&
+        isCurrentDrawRegistration(groupId, exchangeId, data.giverId) &&
+        isCurrentDrawRegistration(groupId, exchangeId, data.recipientId);
+    }
+
+    function sourceData(path, after) {
+      return after ? getAfter(path).data : get(path).data;
+    }
+
+    function eligibleLinkedSource(groupId, data, after) {
+      let link = sourceData(linkedPath(groupId, data.sourceId), after);
+      let dependent = sourceData(dependentPath(link.guardianUid, link.dependentId), after);
+      let guardian = sourceData(memberPath(groupId, link.guardianUid), after);
+      let publication = sourceData(linkedNamePath(groupId, data.sourceId), after);
+      return link.guardianUid == data.ownerUid && link.linkedAt == data.sourceAt &&
+        link.membershipJoinedAt == guardian.joinedAt && dependent.active == true &&
+        publication.linkedAt == data.sourceAt && publication.displayName == dependent.displayName;
+    }
+
+    function eligibleRegistration(groupId, data, after) {
+      return (data.kind == 'account' && data.ownerUid == data.sourceId &&
+              sourceData(memberPath(groupId, data.sourceId), after).joinedAt == data.sourceAt) ||
+        (data.kind == 'linked' && eligibleLinkedSource(groupId, data, after));
+    }
+
+    function validRegistration(groupId, participantId, data) {
+      let fields = ['kind', 'sourceId', 'ownerUid', 'sourceAt', 'registeredAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields) &&
+        data.kind in ['account', 'linked'] &&
+        data.sourceId is string && data.sourceId.size() <= 149 && data.sourceId.matches('^[^/]+$') &&
+        data.ownerUid is string && data.ownerUid.size() <= 128 &&
+        participantId == data.kind + '_' + data.sourceId &&
+        data.sourceAt is timestamp && data.registeredAt == request.time &&
+        eligibleRegistration(groupId, data, true);
+    }
+
+    function ownsEligibleRegistration(groupId, exchangeId, participantId, after) {
+      let registration = sourceData(registrationPath(groupId, exchangeId, participantId), after);
+      return isVerifiedOwner(registration.ownerUid) && eligibleRegistration(groupId, registration, after);
+    }
+
+    function validGiftPreferences(groupId, exchangeId, participantId) {
+      let data = request.resource.data;
+      let fields = ['likes', 'preferences', 'ideas', 'registeredAt', 'updatedAt'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields) &&
+        data.likes is string && data.likes.size() <= 500 &&
+        data.preferences is string && data.preferences.size() <= 500 &&
+        data.ideas is string && data.ideas.size() <= 500 &&
+        data.registeredAt == getAfter(registrationPath(groupId, exchangeId, participantId)).data.registeredAt &&
+        data.updatedAt == request.time;
     }
 
     function validInviteHistory(data) {

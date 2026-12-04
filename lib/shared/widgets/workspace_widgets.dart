@@ -93,16 +93,29 @@ class WorkspacePage extends StatelessWidget {
     required this.title,
     required this.children,
     this.maxWidth = 680,
+    this.wrapTitle = false,
     super.key,
   });
 
   final String title;
   final List<Widget> children;
   final double maxWidth;
+  final bool wrapTitle;
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(title)),
+    appBar: AppBar(
+      toolbarHeight: wrapTitle
+          ? MediaQuery.textScalerOf(context)
+                .scale(kToolbarHeight)
+                .clamp(kToolbarHeight, 120.0)
+          : null,
+      title: Text(
+        title,
+        maxLines: wrapTitle ? 2 : null,
+        overflow: wrapTitle ? TextOverflow.ellipsis : null,
+      ),
+    ),
     body: SafeArea(
       child: WorkspaceContent(maxWidth: maxWidth, children: children),
     ),
@@ -144,6 +157,35 @@ class WorkspaceCard extends StatelessWidget {
       onTap: onTap,
       child: Padding(padding: const EdgeInsets.all(16), child: child),
     ),
+  );
+}
+
+class WorkspaceMenu<T> extends StatelessWidget {
+  const WorkspaceMenu({
+    required this.label,
+    required this.itemBuilder,
+    required this.onSelected,
+    this.enabled = true,
+    super.key,
+  });
+
+  final String label;
+  final PopupMenuItemBuilder<T> itemBuilder;
+  final PopupMenuItemSelected<T> onSelected;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<T>(
+    tooltip: label,
+    icon: const Icon(Icons.more_vert),
+    enabled: enabled,
+    position: PopupMenuPosition.under,
+    requestFocus: true,
+    color: Theme.of(context).colorScheme.surface,
+    elevation: 4,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    itemBuilder: itemBuilder,
+    onSelected: onSelected,
   );
 }
 

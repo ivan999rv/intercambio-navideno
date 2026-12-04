@@ -1,7 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../features/auth/models/auth_user.dart';
+import '../../features/dependents/repositories/firestore_dependents_repository.dart';
 import '../../features/exchanges/models/gift_exchange.dart';
+import '../../features/exchanges/repositories/firestore_exchange_participation_repository.dart';
 import '../../features/groups/models/family_group.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/invitations/models/group_invitation.dart';
@@ -10,6 +12,14 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
   const FirestoreWorkspaceRepository(this._db);
 
   final FirebaseFirestore _db;
+
+  @override
+  FirestoreDependentsRepository get dependents =>
+      FirestoreDependentsRepository(_db);
+
+  @override
+  FirestoreExchangeParticipationRepository get participation =>
+      FirestoreExchangeParticipationRepository(_db, dependents);
 
   CollectionReference<Map<String, dynamic>> get _groups =>
       _db.collection('groups');
@@ -238,6 +248,27 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
   CollectionReference<Map<String, dynamic>> _exchanges(String groupId) =>
       _groups.doc(groupId).collection('exchanges');
 
+  GiftExchange _exchange(DocumentSnapshot<Map<String, dynamic>> doc) =>
+      GiftExchange(
+        id: doc.id,
+        name: doc['name'] as String,
+        description: doc['description'] as String,
+        date: (doc['date'] as Timestamp).toDate().toUtc(),
+        status: ExchangeStatus.values.byName(doc['status'] as String),
+        budgetCents: doc.data()!['budgetCents'] as int?,
+      );
+
+  @override
+  Future<GiftExchange> getExchange(String groupId, String exchangeId) async {
+    final doc = await _exchanges(groupId)
+        .doc(exchangeId)
+        .get(const GetOptions(source: Source.server));
+    if (!doc.exists) {
+      throw const WorkspaceFailure('No encontramos ese intercambio.');
+    }
+    return _exchange(doc);
+  }
+
   @override
   Future<List<GiftExchange>> listExchanges(
     String groupId, {
@@ -255,18 +286,7 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
     final result = await query
         .orderBy('date')
         .get(const GetOptions(source: Source.server));
-    return result.docs
-        .map(
-          (doc) => GiftExchange(
-            id: doc.id,
-            name: doc['name'] as String,
-            description: doc['description'] as String,
-            date: (doc['date'] as Timestamp).toDate().toUtc(),
-            status: ExchangeStatus.values.byName(doc['status'] as String),
-            budgetCents: doc.data()['budgetCents'] as int?,
-          ),
-        )
-        .toList();
+    return result.docs.map(_exchange).toList();
   }
 
   @override
@@ -306,4 +326,41 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
       });
     });
   }
+
+  @override
+  Future<void> editExchange(
+    String groupId,
+    String exchangeId,
+    String name,
+    String description,
+    DateTime date,
+    int? budgetCents,
+  ) => _changeOpenExchange(groupId, exchangeId, {
+    'name': name.trim(),
+    'description': description.trim(),
+    'date': Timestamp.fromDate(GiftExchange.calendarDay(date)),
+    'budgetCents': budgetCents ?? FieldValue.delete(),
+  });
+
+  @override
+  Future<void> cancelExchange(String groupId, String exchangeId) =>
+      _changeOpenExchange(groupId, exchangeId, {
+        'status': ExchangeStatus.canceled.name,
+      });
+
+  Future<void> _changeOpenExchange(
+    String groupId,
+    String exchangeId,
+    Map<String, Object> fields,
+  ) => _db.runTransaction((tx) async {
+    final reference = _exchanges(groupId).doc(exchangeId);
+    final doc = await tx.get(reference);
+    if (!doc.exists || !_exchange(doc).status.isEditable) {
+      throw const WorkspaceFailure('El intercambio ya no admite cambios.');
+    }
+    tx.update(reference, {
+      ...fields,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  });
 }

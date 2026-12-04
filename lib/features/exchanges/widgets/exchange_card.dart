@@ -9,12 +9,14 @@ class ExchangeCard extends StatelessWidget {
     required this.exchange,
     this.groupName,
     this.onAdvance,
+    this.onOpen,
     super.key,
   });
 
   final GiftExchange exchange;
   final String? groupName;
   final VoidCallback? onAdvance;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -42,15 +44,28 @@ class ExchangeCard extends StatelessWidget {
               color: theme.colorScheme.secondary,
             ),
           ),
-          if (onAdvance != null)
-            TextButton(
-              onPressed: onAdvance,
-              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-              child: Text(
-                exchange.status == ExchangeStatus.draft
-                    ? 'Abrir inscripciones'
-                    : 'Cerrar inscripciones',
-              ),
+          if (onOpen != null || onAdvance != null)
+            Wrap(
+              spacing: 8,
+              children: [
+                if (onOpen != null)
+                  TextButton(
+                    onPressed: onOpen,
+                    child: const Text('Ver detalle'),
+                  ),
+                if (onAdvance != null)
+                  TextButton(
+                    onPressed: onAdvance,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: Text(
+                      exchange.status == ExchangeStatus.draft
+                          ? 'Abrir inscripciones'
+                          : 'Cerrar inscripciones',
+                    ),
+                  ),
+              ],
             ),
         ],
       ),

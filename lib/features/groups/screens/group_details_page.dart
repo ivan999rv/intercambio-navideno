@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../auth/models/auth_user.dart';
+import '../../dependents/screens/group_dependents_section.dart';
 import '../../exchanges/models/gift_exchange.dart';
+import '../../exchanges/screens/exchange_details_page.dart';
 import '../../exchanges/screens/exchange_form_page.dart';
 import '../../exchanges/widgets/exchange_card.dart';
 import '../../invitations/screens/group_invitations_page.dart';
@@ -69,6 +71,20 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
       ),
     );
     if (changed == true && mounted) _reload();
+  }
+
+  Future<void> _openExchange(GiftExchange exchange) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ExchangeDetailsPage(
+          repository: widget.repository,
+          groupId: widget.groupId,
+          exchangeId: exchange.id,
+          uid: widget.user.uid,
+        ),
+      ),
+    );
+    if (mounted) _reload();
   }
 
   void _invitations() {
@@ -180,6 +196,11 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
       WorkspaceNotice(message: failure, busy: busy),
       WorkspaceHeading('Integrantes (${detail.members.length})'),
       ...detail.members.map((member) => _member(member, role)),
+      if (widget.repository.dependents case final repository?)
+        GroupDependentsSection(
+          repository: repository,
+          groupId: detail.group.id,
+        ),
       const WorkspaceHeading('Intercambios'),
       if (role.canManage)
         Align(
@@ -196,6 +217,7 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
       ...exchanges.map(
         (exchange) => ExchangeCard(
           exchange: exchange,
+          onOpen: busy ? null : () => _openExchange(exchange),
           onAdvance: role.canManage && exchange.status.next != null && !busy
               ? () => act(() async {
                   await widget.repository.advanceExchange(

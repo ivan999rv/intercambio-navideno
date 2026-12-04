@@ -24,7 +24,7 @@ abstract final class ExchangeBudget {
   }
 
   static String label(int? cents) {
-    if (cents == null) return 'Sin monto establecido';
+    if (cents == null) return 'Sin presupuesto establecido';
     final pesos = (cents ~/ 100).toString().replaceAllMapped(
       RegExp(r'\B(?=(\d{3})+(?!\d))'),
       (_) => ',',
@@ -32,4 +32,8 @@ abstract final class ExchangeBudget {
     final change = (cents % 100).toString().padLeft(2, '0');
     return '\$$pesos.$change MXN';
   }
+
+  static String input(int? cents) => cents == null
+      ? ''
+      : '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
 }

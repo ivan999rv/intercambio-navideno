@@ -3,18 +3,21 @@ import 'package:material_ui/material_ui.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../groups/repositories/workspace_repository.dart';
 import '../models/exchange_budget.dart';
+import '../models/gift_exchange.dart';
 
 class ExchangeFormPage extends StatefulWidget {
   const ExchangeFormPage({
     required this.repository,
     required this.groupId,
     required this.creatorUid,
+    this.existing,
     super.key,
   });
 
   final WorkspaceRepository repository;
   final String groupId;
   final String creatorUid;
+  final GiftExchange? existing;
 
   @override
   State<ExchangeFormPage> createState() => _ExchangeFormPageState();
@@ -23,10 +26,14 @@ class ExchangeFormPage extends StatefulWidget {
 class _ExchangeFormPageState extends State<ExchangeFormPage>
     with WorkspaceAction<ExchangeFormPage> {
   final _form = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _description = TextEditingController();
-  final _budget = TextEditingController();
-  DateTime? _date;
+  late final _name = TextEditingController(text: widget.existing?.name);
+  late final _description = TextEditingController(
+    text: widget.existing?.description,
+  );
+  late final _budget = TextEditingController(
+    text: ExchangeBudget.input(widget.existing?.budgetCents),
+  );
+  late DateTime? _date = widget.existing?.date;
   bool _selectDate = false;
   bool _dateRequired = false;
 
@@ -42,13 +49,15 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
     if (busy || _selectDate) return;
     _selectDate = true;
     final today = DateUtils.dateOnly(DateTime.now());
+    final selected = _date == null ? today : DateUtils.dateOnly(_date!);
+    final last = DateTime(today.year + 10, 12, 31);
     final date = await showDatePicker(
       context: context,
       useRootNavigator: false,
-      initialDate: _date ?? today,
-      firstDate: today,
-      lastDate: DateTime(today.year + 10, 12, 31),
-      helpText: 'Fecha del intercambio',
+      initialDate: selected,
+      firstDate: selected.isBefore(today) ? selected : today,
+      lastDate: selected.isAfter(last) ? selected : last,
+      helpText: 'Fecha de entrega de regalos',
     );
     if (!mounted) return;
     setState(() {
@@ -77,14 +86,26 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
     if (!valid || date == null) return;
     FocusScope.of(context).unfocus();
     act(() async {
-      await widget.repository.createExchange(
-        widget.groupId,
-        widget.creatorUid,
-        _name.text,
-        _description.text,
-        date,
-        ExchangeBudget.parse(_budget.text),
-      );
+      final budget = ExchangeBudget.parse(_budget.text);
+      if (widget.existing case final exchange?) {
+        await widget.repository.editExchange(
+          widget.groupId,
+          exchange.id,
+          _name.text,
+          _description.text,
+          date,
+          budget,
+        );
+      } else {
+        await widget.repository.createExchange(
+          widget.groupId,
+          widget.creatorUid,
+          _name.text,
+          _description.text,
+          date,
+          budget,
+        );
+      }
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.of(context).pop(true);
       }
@@ -93,7 +114,8 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
 
   @override
   Widget build(BuildContext context) => WorkspacePage(
-    title: 'Crear intercambio',
+    title: widget.existing == null ? 'Crear intercambio' : 'Editar intercambio',
+    wrapTitle: true,
     maxWidth: 540,
     children: [
       Form(
@@ -106,6 +128,8 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
               description: _description,
               nameLabel: 'Nombre del intercambio',
             ),
+            const Text('Fecha de entrega de regalos'),
+            const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: busy ? null : _pickDate,
               icon: const Icon(Icons.calendar_month_outlined),
@@ -136,7 +160,9 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
       const SizedBox(height: 20),
       FilledButton(
         onPressed: busy ? null : _submit,
-        child: const Text('Guardar borrador'),
+        child: Text(
+          widget.existing == null ? 'Guardar borrador' : 'Guardar cambios',
+        ),
       ),
     ],
   );

@@ -39,6 +39,8 @@ class ProfilePage extends StatelessWidget {
           'Te damos la bienvenida a Tocó.',
           textAlign: TextAlign.center,
         ),
+        if (user.email.isNotEmpty)
+          Text(user.email, textAlign: TextAlign.center),
         const SizedBox(height: 24),
         AuthNotices(message: controller.message, busy: controller.busy),
         if (controller.profileMessage case final message?) ...[

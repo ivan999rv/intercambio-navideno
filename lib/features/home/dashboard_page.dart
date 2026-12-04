@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_config.dart';
 import '../../shared/widgets/workspace_widgets.dart';
 import '../auth/controllers/auth_controller.dart';
+import '../dependents/screens/family_section.dart';
 import '../exchanges/models/gift_exchange.dart';
+import '../exchanges/screens/exchange_details_page.dart';
 import '../exchanges/widgets/exchange_card.dart';
 import '../groups/models/family_group.dart';
 import '../groups/repositories/workspace_repository.dart';
@@ -11,6 +13,8 @@ import '../groups/screens/group_details_page.dart';
 import '../groups/screens/group_form_page.dart';
 import '../invitations/screens/join_group_page.dart';
 import 'profile_page.dart';
+
+enum _DashboardAction { dependents, profile, signOut }
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({required this.controller, this.repository, super.key});
@@ -44,20 +48,15 @@ class _DashboardPageState extends State<DashboardPage> {
     String uid,
   ) async {
     final groups = await repository.listGroups(uid);
-    final today = DateUtils.dateOnly(DateTime.now());
-    final upcoming = await Future.wait(
+    final exchangesByGroup = await Future.wait(
       groups.map((group) async {
-        final exchanges = await repository.listExchanges(group.id, from: today);
-        return exchanges
-            .where(
-              (exchange) =>
-                  exchange.status != ExchangeStatus.draft &&
-                  exchange.status != ExchangeStatus.finished,
-            )
-            .map((exchange) => UpcomingExchange(group.name, exchange));
+        final exchanges = await repository.listExchanges(group.id);
+        return exchanges.map(
+          (exchange) => UpcomingExchange(group.id, group.name, exchange),
+        );
       }),
     );
-    final ordered = upcoming.expand((items) => items).toList()
+    final ordered = exchangesByGroup.expand((items) => items).toList()
       ..sort((a, b) => a.exchange.date.compareTo(b.exchange.date));
     return (groups, ordered);
   }
@@ -70,6 +69,39 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   void _select(int index) => setState(() => _selected = index);
+
+  Future<void> _openDependents() async {
+    final workspace = widget.repository;
+    final repository = workspace?.dependents;
+    final uid = widget.controller.user?.uid;
+    if (workspace == null || repository == null || uid == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => DependentsPage(
+          repository: repository,
+          uid: uid,
+          loadGroups: () => workspace.listGroups(uid),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _selectAction(_DashboardAction action) async {
+    switch (action) {
+      case _DashboardAction.dependents:
+        await _openDependents();
+      case _DashboardAction.profile:
+        _select(2);
+      case _DashboardAction.signOut:
+        final controller = widget.controller;
+        if (controller.busy) return;
+        final signedOut = await controller.signOut();
+        if (!signedOut && mounted && controller.message != null) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(controller.message!)));
+        }
+    }
+  }
 
   Future<void> _openGroup(String id) async {
     await Navigator.of(context).push<void>(
@@ -122,19 +154,36 @@ class _DashboardPageState extends State<DashboardPage> {
     final theme = Theme.of(context);
     final canWrite = widget.repository != null;
     return [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      Row(
         children: [
-          Image.asset(
-            AppConfig.logo,
-            width: 160,
-            semanticLabel: AppConfig.name,
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Image.asset(
+                AppConfig.logo,
+                width: 160,
+                semanticLabel: AppConfig.name,
+              ),
+            ),
           ),
-          TextButton.icon(
-            onPressed: () => _select(2),
-            icon: const Icon(Icons.person_outline),
-            label: const Text('Mi perfil'),
+          WorkspaceMenu<_DashboardAction>(
+            label: 'Menú principal',
+            onSelected: _selectAction,
+            itemBuilder: (_) => [
+              if (widget.repository?.dependents != null)
+                const PopupMenuItem(
+                  value: _DashboardAction.dependents,
+                  child: Text('Personas a mi cargo'),
+                ),
+              const PopupMenuItem(
+                value: _DashboardAction.profile,
+                child: Text('Mi perfil'),
+              ),
+              const PopupMenuItem(
+                value: _DashboardAction.signOut,
+                child: Text('Cerrar sesión'),
+              ),
+            ],
           ),
         ],
       ),
@@ -221,12 +270,50 @@ class _DashboardPageState extends State<DashboardPage> {
       ),
   ];
 
-  List<Widget> _exchanges(List<UpcomingExchange> items) => [
-    const WorkspaceHeading('Próximos intercambios'),
-    if (items.isEmpty) const Text('Aún no tienes intercambios próximos.'),
-    for (final item in _selected == 0 ? items.take(3) : items)
-      ExchangeCard(exchange: item.exchange, groupName: item.groupName),
-  ];
+  Future<void> _openExchange(UpcomingExchange item) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ExchangeDetailsPage(
+          repository: widget.repository!,
+          groupId: item.groupId,
+          exchangeId: item.exchange.id,
+          uid: widget.controller.user!.uid,
+        ),
+      ),
+    );
+    if (mounted) _refresh();
+  }
+
+  List<Widget> _exchanges(List<UpcomingExchange> items) {
+    final overview = _selected == 0;
+    final today = GiftExchange.calendarDay(DateTime.now());
+    final visible = overview
+        ? items
+              .where(
+                (item) =>
+                    !item.exchange.date.isBefore(today) &&
+                    item.exchange.status != ExchangeStatus.draft &&
+                    item.exchange.status != ExchangeStatus.finished &&
+                    item.exchange.status != ExchangeStatus.canceled,
+              )
+              .take(3)
+        : items;
+    return [
+      WorkspaceHeading(overview ? 'Próximos intercambios' : 'Intercambios'),
+      if (visible.isEmpty)
+        Text(
+          overview
+              ? 'Aún no tienes intercambios próximos.'
+              : 'Aún no tienes intercambios.',
+        ),
+      for (final item in visible)
+        ExchangeCard(
+          exchange: item.exchange,
+          groupName: item.groupName,
+          onOpen: () => _openExchange(item),
+        ),
+    ];
+  }
 
   Widget _selectedContent() {
     if (_selected == 2) {

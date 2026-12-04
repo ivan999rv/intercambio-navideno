@@ -120,6 +120,58 @@ El lote de creación escribe grupo, miembro propietario e índice. La incorporac
 
 El lanzador de la sección anterior ejecuta también las pruebas de la Fase 3.4. La suite solo acepta el proyecto aislado `demo-toco-reglas`.
 
+## Fase 3.5-A y 3.5-A.1 en local
+
+**Inicio → menú ⋮ → Personas a mi cargo** permite registrar y administrar perfiles de familiares, amistades u otras personas sin cuenta propia. **Mi perfil** reúne los datos y acciones de la cuenta principal. El menú también permite cerrar sesión y se puede cerrar al pulsar fuera o con Escape. El nombre es obligatorio y admite hasta 120 caracteres. La edad es opcional y, si se introduce, es un entero de 0 a 120 años. Solo el responsable del perfil, con correo verificado, puede consultar la edad, editar o desactivar el perfil y vincularlo a sus grupos.
+
+| Ruta | Contenido |
+| --- | --- |
+| `users/{uid}/dependents/{dependentId}` | Perfil privado con responsable, nombre, edad opcional, estado y fechas. |
+| `groups/{groupId}/linkedParticipants/{guardianUid}_{dependentId}` | Directorio de vínculos con identificadores, fecha de enlace y fecha de alta de la membresía del responsable. |
+| `groups/{groupId}/linkedParticipants/{participantId}/details/profile` | Nombre visible y fecha del vínculo. La lectura requiere membresía del lector, perfil activo, nombre vigente y la misma membresía del responsable con la que se creó el vínculo. |
+
+El directorio permite listar las referencias sin edad ni nombre. Firestore autoriza la ficha del nombre mediante lecturas puntuales. Crear un vínculo y su ficha es una operación atómica. Cambiar el nombre guarda primero el perfil privado y actualiza las fichas de los grupos vinculados. Si una actualización se interrumpe, la ficha anterior queda oculta y el responsable puede publicar el nombre vigente en **Grupos vinculados → Sincronizar vínculos**. La desactivación del perfil o la salida del responsable del grupo revoca las lecturas posteriores de la ficha. Si el responsable regresa al grupo, debe vincular el perfil de nuevo. La interfaz consulta los cambios al entrar o pulsar **Actualizar personas vinculadas**.
+
+### Prueba manual en Chrome
+
+1. Deja Auth y Firestore Emulator activos y usa el Flutter Web local iniciado con `--dart-define=TOCO_USE_EMULATORS=true`. Si necesitas relanzar solo la aplicación, usa `flutter run -d chrome --web-hostname localhost --web-port 5000 --dart-define=TOCO_USE_EMULATORS=true`. Comprueba en la terminal del emulador que cargó las reglas actuales. Usa cuentas y grupos desechables para preservar los datos de prueba existentes.
+2. Abre el menú ⋮ de Inicio. Comprueba que las tarjetas mantienen su posición y que el menú se cierra al pulsar fuera o con Escape. Entra en **Personas a mi cargo**, revisa el contador y vuelve con la flecha. Usa **Mi perfil** para comprobar que esa pantalla muestra los datos de la cuenta principal.
+3. En **Personas a mi cargo → Agregar persona**, intenta guardar el nombre vacío y una edad como `-1` o `8.5`. Registra un nombre válido con la edad vacía. Abre el menú ⋮ de la tarjeta, elige **Editar perfil**, añade una edad adulta y comprueba que se ve en la tarjeta privada.
+4. En el menú de esa tarjeta, elige **Grupos vinculados** y vincula el perfil a dos grupos. Confirma que el nombre aparece en **Personas vinculadas al grupo** y que la edad solo se ve desde la cuenta responsable. Si editas el nombre, pulsa **Actualizar personas vinculadas** en ambos grupos. Ante un problema de sincronización, usa **Sincronizar vínculos**.
+5. En un grupo donde el responsable sea integrante, usa **Abandonar grupo**. Otro integrante debe dejar de ver el nombre al actualizar. Vuelve a entrar con una invitación nueva y verifica que el nombre reaparece solo tras volver a vincularlo.
+6. En el menú de la tarjeta, elige **Desactivar perfil** y cancela el diálogo. Repite y confirma. La tarjeta debe indicar **Perfil desactivado**. Actualiza los grupos para comprobar que el nombre desapareció de sus listas. Repite la navegación en una ventana estrecha y con texto ampliado al 200 %.
+
+Las operaciones permitidas y rechazadas por las reglas se comprueban con el lanzador aislado de `demo-toco-reglas` descrito arriba. Las listas de este bloque usan el directorio del grupo o el índice personal de membresías y no requieren índices compuestos.
+
+## Bloques 3.5-B y 3.6 en local
+
+Desde **Intercambios** o el detalle de un grupo, pulsa **Ver detalle**. Un administrador puede crear un borrador, modificar nombre, descripción, fecha de entrega y presupuesto, seleccionar participantes o cancelar con confirmación antes del sorteo. El presupuesto opcional se guarda en centavos de MXN. Un integrante puede consultar los intercambios y la lista vigente de participantes de su grupo.
+
+- **Seleccionar participantes** lista cuentas integrantes y personas a cargo con vínculo vigente. Permite elegir una por una o seleccionar a todas. Si la lista cambia durante el guardado, se vuelve a consultar lo aplicado para poder reintentar.
+- **Gustos y preferencias** se abre en la tarjeta del participante. La cuenta participante o la responsable puede guardar gustos, preferencias e ideas por intercambio. El límite es de 500 caracteres por campo. Un intercambio cancelado conserva el historial y permite consultar las notas propias como solo lectura mientras el registro siga vigente.
+
+| Ruta relativa a `groups/{groupId}/exchanges/{exchangeId}` | Datos |
+| --- | --- |
+| Documento del intercambio | Metadatos existentes, presupuesto opcional y estado de cancelación. |
+| `participants/{participantId}` | Identificador determinista por tipo y origen, UID responsable, fecha de la membresía o vínculo y fecha de registro. El nombre se consulta en el origen vigente. |
+| `participants/{participantId}/private/preferences` | Tres campos de texto privados con la fecha del registro al que pertenecen. |
+
+Cada alta de participante se valida por separado en Firestore para mantener la selección múltiple dentro de los límites de lecturas de reglas. Una interrupción puede dejar cambios ya aplicados. El reintento parte de la selección guardada. Un registro con membresía o vínculo anterior ya no cuenta en la lista vigente. Al volver a inscribir a la misma persona, la nueva fecha de registro evita que la interfaz reutilice preferencias anteriores. Cualquier acceso futuro del destinatario de un sorteo deberá comprobar su asignación y que las preferencias correspondan al registro vigente.
+
+## Bloques 3.7 y 3.8 en local
+
+En **Detalle del intercambio → Restricciones del sorteo**, un administrador puede restringir quién regala a quién. **Aplicar en ambos sentidos** guarda las dos direcciones en una operación atómica. Cada documento de `groups/{groupId}/exchanges/{exchangeId}/restrictions/{restrictionId}` contiene los dos identificadores y la fecha de creación. La clave deriva de ambos identificadores en orden y escapa el delimitador. Las reglas validan la inscripción, la membresía y el estado activo de los perfiles en el momento de escribir. Las restricciones existentes pueden eliminarse mientras el intercambio siga editable, incluso si una persona dejó de participar.
+
+**Realizar sorteo** abre una confirmación en modo simulación. El emparejamiento bipartito por caminos aumentantes baraja participantes y opciones con `Random.secure()`. Encuentra una asignación completa cuando existe y acepta ciclos independientes. La simulación admite de 2 a 100 participantes para acotar el trabajo en móviles. Antes y después del cálculo vuelve a leer el estado, las inscripciones y las restricciones para detectar cambios observables. La interfaz solo muestra si existe una solución y descarta el mapa de asignaciones. Las lecturas de la simulación son independientes y no equivalen a una transacción.
+
+### Publicación segura pendiente
+
+- Firestore deniega a los clientes leer, enumerar y escribir en `assignments/{giverId}`. Los clientes tampoco pueden cambiar el intercambio a `drawn`. La simulación no publica asignaciones, no cambia el estado del intercambio y no otorga acceso a preferencias ajenas.
+- Un servicio confiable deberá verificar el ID token y el rol administrativo. Antes de publicar, las escrituras de participantes y restricciones deberán compartir una revisión del intercambio controlada por ese servicio. La transacción de finalización leerá la revisión, la selección, las restricciones y los documentos de membresía y vínculo pertinentes. Confirmará la asignación completa, escribirá un documento privado por persona que regala y marcará el intercambio como `drawn` en el mismo commit. Con 100 participantes esto supone hasta 101 escrituras. Se deberán comprobar los límites de tamaño, lecturas y tiempo de transacción con datos representativos. [Transacciones de Firestore](https://firebase.google.com/docs/firestore/manage-data/transactions)
+- El identificador del intercambio será la clave de idempotencia. Ante interrupciones o solicitudes simultáneas, el servidor responderá con el estado ya confirmado o dejará el intercambio editable si no hubo commit. Conservará la aleatoriedad de una ejecución lógica durante los reintentos y devolverá solo el estado de publicación. El Bloque 3.9 deberá autorizar cada lectura puntual y validar el registro vigente al conceder acceso a las preferencias.
+- En Spark, un dispositivo del administrador no es un entorno confiable. La aleatoriedad del motor y las reglas no impiden observar, cambiar o repetir cálculos locales. El orden aleatorio tampoco equivale a muestreo uniforme entre todas las soluciones. Un servidor evita repeticiones para una configuración congelada. Las decisiones previas del administrador sobre selección y restricciones pueden influir en esa configuración.
+- Cloud Functions para Firebase requiere Blaze y tiene cuotas sin costo y posibles cargos por consumo. Un servicio propio con credenciales de servidor fuera de la app puede mantener Firestore en Spark dentro de su cuota, con costos de infraestructura y mantenimiento propios. Ninguna alternativa está activada. [Planes de Firebase](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans) · [Cloud Functions y facturación](https://firebase.google.com/docs/functions/faq-and-troubleshooting)
+
 ## Arquitectura
 
 - `lib/app/` contiene la composición, configuración, tema y punto de entrada de navegación.

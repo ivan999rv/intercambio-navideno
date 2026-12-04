@@ -3,7 +3,8 @@ enum ExchangeStatus {
   open,
   closed,
   drawn,
-  finished;
+  finished,
+  canceled;
 
   String get label => switch (this) {
     draft => 'Borrador',
@@ -11,7 +12,10 @@ enum ExchangeStatus {
     closed => 'Inscripciones cerradas',
     drawn => 'Sorteado',
     finished => 'Finalizado',
+    canceled => 'Cancelado',
   };
+
+  bool get isEditable => this == draft || this == open || this == closed;
 
   ExchangeStatus? get next => switch (this) {
     draft => open,
@@ -43,8 +47,9 @@ class GiftExchange {
 }
 
 class UpcomingExchange {
-  const UpcomingExchange(this.groupName, this.exchange);
+  const UpcomingExchange(this.groupId, this.groupName, this.exchange);
 
+  final String groupId;
   final String groupName;
   final GiftExchange exchange;
 }
