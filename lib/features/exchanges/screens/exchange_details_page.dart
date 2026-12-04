@@ -7,9 +7,11 @@ import '../models/exchange_budget.dart';
 import '../models/exchange_participation.dart';
 import '../models/gift_exchange.dart';
 import '../widgets/exchange_draw_section.dart';
+import 'administrative_draw_page.dart';
 import 'exchange_form_page.dart';
 import 'exchange_participants_page.dart';
 import 'gift_preferences_page.dart';
+import 'personal_draw_page.dart';
 
 class ExchangeDetailsPage extends StatefulWidget {
   const ExchangeDetailsPage({
@@ -104,6 +106,10 @@ class _ExchangeDetailsPageState extends State<ExchangeDetailsPage>
     ExchangeRoster roster,
   ) {
     final canEdit = exchange.status.isEditable && group.role.canManage;
+    final drawResults = widget.repository.drawResults;
+    final drawn =
+        exchange.status == ExchangeStatus.drawn ||
+        exchange.status == ExchangeStatus.finished;
     final registered = roster.registered.toList();
     return [
       WorkspaceHeading(exchange.name),
@@ -196,6 +202,20 @@ class _ExchangeDetailsPageState extends State<ExchangeDetailsPage>
                         ),
                   child: const Text('Gustos y preferencias'),
                 ),
+              if (drawResults != null && drawn && person.ownerUid == widget.uid)
+                FilledButton.tonal(
+                  onPressed: busy
+                      ? null
+                      : () => _open(
+                          PersonalDrawPage(
+                            repository: drawResults,
+                            groupId: widget.groupId,
+                            exchangeId: widget.exchangeId,
+                            giver: (id: person.id, name: person.displayName),
+                          ),
+                        ),
+                  child: const Text('¿Quién te Tocó?'),
+                ),
             ],
           ),
         ),
@@ -205,6 +225,21 @@ class _ExchangeDetailsPageState extends State<ExchangeDetailsPage>
           groupId: widget.groupId,
           exchange: exchange,
           roster: roster,
+          onFinalized: _reload,
+        ),
+      if (group.role.canManage && drawn && drawResults != null)
+        OutlinedButton.icon(
+          onPressed: busy
+              ? null
+              : () => _open(
+                  AdministrativeDrawPage(
+                    repository: drawResults,
+                    groupId: widget.groupId,
+                    exchangeId: widget.exchangeId,
+                  ),
+                ),
+          icon: const Icon(Icons.visibility_outlined),
+          label: const Text('Revelación administrativa'),
         ),
       Align(
         alignment: AlignmentDirectional.centerStart,

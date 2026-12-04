@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$Backend)
+
+$ErrorActionPreference = 'Stop'
 
 $project = 'demo-toco-reglas'
 $loopback = '127.0.0.1'
@@ -9,6 +11,7 @@ $ports = @{
     logging = 14500
     websocket = 19150
 }
+if ($Backend) { $ports.functions = 15001 }
 $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
 $occupied = @($listeners | Where-Object { $_.Port -in $ports.Values })
 if ($occupied.Count -gt 0) {
@@ -24,9 +27,13 @@ if (Test-Path -LiteralPath $locator) {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$testFile = Join-Path $PSScriptRoot 'firestore_rules_test.mjs'
+$testName = if ($Backend) { 'draw_backend_test.mjs' } else { 'firestore_rules_test.mjs' }
+$testFile = Join-Path $PSScriptRoot $testName
 $firebase = Get-Command firebase.cmd -ErrorAction Stop
 Get-Command node.exe -ErrorAction Stop | Out-Null
+if ($Backend -and ((& node.exe --version) -notmatch '^v22\.')) {
+    throw 'Las pruebas del backend requieren Node.js 22 en PATH.'
+}
 
 $scratchRoot = Join-Path $root '.dart_tool'
 New-Item -ItemType Directory -Path $scratchRoot -Force | Out-Null
@@ -68,6 +75,20 @@ try {
             ui = @{ enabled = $false }
         }
     }
+    $only = 'auth,firestore'
+    if ($Backend) {
+        $backendRoot = Join-Path $root 'functions'
+        & npm.cmd --prefix $backendRoot run build
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el backend.' }
+        $backendCopy = Join-Path $scratch 'functions'
+        New-Item -ItemType Directory -Path $backendCopy | Out-Null
+        foreach ($entry in @('package.json', 'lib', 'node_modules')) {
+            Copy-Item -LiteralPath (Join-Path $backendRoot $entry) -Destination $backendCopy -Recurse
+        }
+        $config.functions = @{ source = 'functions'; runtime = 'nodejs22' }
+        $config.emulators.functions = @{ host = $loopback; port = $ports.functions }
+        $only = 'auth,firestore,functions'
+    }
     $configPath = Join-Path $scratch 'firebase.json'
     [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 6))
 
@@ -75,7 +96,7 @@ try {
     $testPath = $testFile.Replace('\', '/')
     Push-Location -LiteralPath $scratch
     try {
-        & $firebase.Source emulators:exec --non-interactive --config $configPath --project $project --only auth,firestore "node --test `"$testPath`""
+        & $firebase.Source emulators:exec --non-interactive --config $configPath --project $project --only $only "node --test `"$testPath`""
         $result = $LASTEXITCODE
     } finally {
         Pop-Location

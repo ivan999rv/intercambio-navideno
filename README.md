@@ -164,13 +164,37 @@ En **Detalle del intercambio → Restricciones del sorteo**, un administrador pu
 
 **Realizar sorteo** abre una confirmación en modo simulación. El emparejamiento bipartito por caminos aumentantes baraja participantes y opciones con `Random.secure()`. Encuentra una asignación completa cuando existe y acepta ciclos independientes. La simulación admite de 2 a 100 participantes para acotar el trabajo en móviles. Antes y después del cálculo vuelve a leer el estado, las inscripciones y las restricciones para detectar cambios observables. La interfaz solo muestra si existe una solución y descarta el mapa de asignaciones. Las lecturas de la simulación son independientes y no equivalen a una transacción.
 
-### Publicación segura pendiente
+## Bloque 3.9 en local
 
-- Firestore deniega a los clientes leer, enumerar y escribir en `assignments/{giverId}`. Los clientes tampoco pueden cambiar el intercambio a `drawn`. La simulación no publica asignaciones, no cambia el estado del intercambio y no otorga acceso a preferencias ajenas.
-- Un servicio confiable deberá verificar el ID token y el rol administrativo. Antes de publicar, las escrituras de participantes y restricciones deberán compartir una revisión del intercambio controlada por ese servicio. La transacción de finalización leerá la revisión, la selección, las restricciones y los documentos de membresía y vínculo pertinentes. Confirmará la asignación completa, escribirá un documento privado por persona que regala y marcará el intercambio como `drawn` en el mismo commit. Con 100 participantes esto supone hasta 101 escrituras. Se deberán comprobar los límites de tamaño, lecturas y tiempo de transacción con datos representativos. [Transacciones de Firestore](https://firebase.google.com/docs/firestore/manage-data/transactions)
-- El identificador del intercambio será la clave de idempotencia. Ante interrupciones o solicitudes simultáneas, el servidor responderá con el estado ya confirmado o dejará el intercambio editable si no hubo commit. Conservará la aleatoriedad de una ejecución lógica durante los reintentos y devolverá solo el estado de publicación. El Bloque 3.9 deberá autorizar cada lectura puntual y validar el registro vigente al conceder acceso a las preferencias.
-- En Spark, un dispositivo del administrador no es un entorno confiable. La aleatoriedad del motor y las reglas no impiden observar, cambiar o repetir cálculos locales. El orden aleatorio tampoco equivale a muestreo uniforme entre todas las soluciones. Un servidor evita repeticiones para una configuración congelada. Las decisiones previas del administrador sobre selección y restricciones pueden influir en esa configuración.
-- Cloud Functions para Firebase requiere Blaze y tiene cuotas sin costo y posibles cargos por consumo. Un servicio propio con credenciales de servidor fuera de la app puede mantener Firestore en Spark dentro de su cuota, con costos de infraestructura y mantenimiento propios. Ninguna alternativa está activada. [Planes de Firebase](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans) · [Cloud Functions y facturación](https://firebase.google.com/docs/functions/faq-and-troubleshooting)
+Desde la raíz del repositorio, con Java, Firebase CLI y Node.js 22 disponibles en `PATH`, ejecuta estos comandos de PowerShell. Usa la terminal que corresponde a tu entorno manual y verifica que sus puertos estén libres antes de iniciar otra instancia.
+
+```powershell
+node --version
+npm.cmd --prefix functions ci
+npm.cmd --prefix functions run build
+firebase.cmd emulators:start --project toco-aaae8 --only auth,firestore,functions
+```
+
+Si el entorno manual se inicia normalmente con un respaldo, usa el mismo directorio en `--import`. Functions atiende en `127.0.0.1:5001`. Auth y Firestore conservan los puertos `9099` y `8080`. En otra terminal, inicia la aplicación.
+
+```powershell
+flutter run -d chrome --web-hostname localhost --web-port 5000 --dart-define=TOCO_USE_EMULATORS=true
+```
+
+- Cierra la selección y usa **Realizar sorteo**. La función valida la cuenta, el rol, las inscripciones vigentes y las restricciones. Genera una asignación de 2 a 100 participantes con aleatoriedad criptográfica y guarda cada documento privado en `assignments/{giverId}` junto con el estado `drawn` en una transacción. Las llamadas repetidas devuelven el estado confirmado. El cliente recibe únicamente el estado. [Transacciones de Firestore](https://firebase.google.com/docs/firestore/transaction-data-contention)
+- **¿Quién te Tocó?** presenta el resultado de tu perfil o de una persona a tu cargo con autorización vigente. El regalo se abre al tocarlo y muestra el nombre asignado, el presupuesto, la entrega y las preferencias vigentes disponibles.
+- **Revelación administrativa** muestra inicialmente solo las personas que regalan. Para ver un resultado individual o todos, confirma la advertencia y vuelve a autenticarte. En local, usa contraseña en Android o contraseña y Google simulado en la web. Android usa además biometría fuerte cuando está disponible en Android 11 o superior. El servidor verifica el rol activo y que la autenticación tenga como máximo cinco minutos. Esta vista entrega solo los nombres de quien regala y quien recibe.
+- Las reglas bloquean en forma directa todas las lecturas, consultas y escrituras de asignaciones desde los SDK de cliente. Las funciones solo operan con Auth y Firestore en emuladores de la misma máquina. La aplicación conecta esas funciones al iniciarse con `TOCO_USE_EMULATORS=true`.
+
+Las pruebas de integración usan el mismo aislamiento descrito arriba y reservan además el puerto `15001` para Functions. Ejecuta las dos suites en turnos porque comparten los puertos aislados.
+
+```powershell
+npm.cmd --prefix functions test
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1 -Backend
+```
+
+Para publicar el sorteo, el Bloque 3.10 debe revisar la habilitación fuera del emulador, la cuenta de servicio y sus permisos, los proveedores de autenticación y las compilaciones de distribución. Desplegar Cloud Functions requiere autorización para el plan Blaze. [Planes de Firebase](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans) · [Cloud Functions y facturación](https://firebase.google.com/docs/functions/faq-and-troubleshooting)
 
 ## Arquitectura
 

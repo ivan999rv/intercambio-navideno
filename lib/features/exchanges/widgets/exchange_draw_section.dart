@@ -15,6 +15,7 @@ class ExchangeDrawSection extends StatefulWidget {
     required this.groupId,
     required this.exchange,
     required this.roster,
+    this.onFinalized,
     super.key,
   });
 
@@ -22,6 +23,7 @@ class ExchangeDrawSection extends StatefulWidget {
   final String groupId;
   final GiftExchange exchange;
   final ExchangeRoster roster;
+  final VoidCallback? onFinalized;
 
   @override
   State<ExchangeDrawSection> createState() => _ExchangeDrawSectionState();
@@ -95,7 +97,7 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
     }
   }
 
-  Future<void> _simulate(DrawPreparation setup) async {
+  Future<void> _runDraw(DrawPreparation setup, {bool publish = false}) async {
     if (busy || _dialogOpen) return;
     _dialogOpen = true;
     try {
@@ -104,7 +106,7 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
         context: context,
         useRootNavigator: false,
         builder: (context) => AlertDialog(
-          title: const Text('Simular sorteo'),
+          title: Text(publish ? 'Realizar sorteo' : 'Simular sorteo'),
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -125,9 +127,10 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
               if (exchange.budgetCents != null)
                 Text(ExchangeBudget.label(exchange.budgetCents)),
               const SizedBox(height: 12),
-              const Text(
-                'La simulación comprueba si existe una asignación válida y descarta los resultados. '
-                'El sorteo definitivo bloqueará los participantes y las restricciones.',
+              Text(
+                publish
+                    ? '¿Todo listo para descubrir a quién le tocó regalar? Al confirmar, se bloquearán los participantes y las restricciones.'
+                    : 'La simulación comprueba si existe una asignación válida y descarta los resultados.',
               ),
             ],
           ),
@@ -138,7 +141,9 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Confirmar simulación'),
+              child: Text(
+                publish ? 'Confirmar sorteo' : 'Confirmar simulación',
+              ),
             ),
           ],
         ),
@@ -146,6 +151,28 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
       if (confirmed != true || !mounted) return;
       await act(() async {
         _feedback = null;
+        if (publish) {
+          if (!setup.matches(await _readPreparation())) {
+            throw const WorkspaceFailure(
+              'El intercambio cambió. Actualiza los datos antes de confirmar.',
+            );
+          }
+          await widget.repository.drawResults!.finalize(
+            widget.groupId,
+            exchange.id,
+          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'El sorteo se completó. Cada persona puede abrir su regalo.',
+                ),
+              ),
+            );
+            widget.onFinalized?.call();
+          }
+          return;
+        }
         final result = await _simulation.run(setup, _readPreparation);
         if (!mounted) return;
         setState(
@@ -171,6 +198,8 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
     };
     final setup = DrawPreparation(widget.exchange, roster, restrictions);
     final enabled = widget.exchange.status.isEditable;
+    final serverAvailable = widget.repository.drawResults != null;
+    final closed = widget.exchange.status == ExchangeStatus.closed;
     final canSimulate =
         names.length >= 2 && names.length <= DrawEngine.maxParticipants;
     final ordered = restrictions.toList()
@@ -222,16 +251,23 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
           child: const Text('Agregar restricción'),
         ),
         const SizedBox(height: 8),
-        const Text(
-          'Modo simulación. El sorteo definitivo requiere un servicio confiable.',
-        ),
+        if (!serverAvailable)
+          const Text(
+            'Modo simulación. El sorteo definitivo requiere el servicio de sorteo.',
+          )
+        else if (!closed)
+          const Text(
+            'Cierra las inscripciones para realizar el sorteo definitivo.',
+          ),
         if (!canSimulate)
           const Text(
             'Registra entre 2 y ${DrawEngine.maxParticipants} participantes para simular el sorteo.',
           ),
         const SizedBox(height: 8),
         FilledButton(
-          onPressed: busy || !canSimulate ? null : () => _simulate(setup),
+          onPressed: busy || !canSimulate || (serverAvailable && !closed)
+              ? null
+              : () => _runDraw(setup, publish: serverAvailable),
           child: const Text('Realizar sorteo'),
         ),
       ],

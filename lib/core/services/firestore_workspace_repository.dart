@@ -3,15 +3,19 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../features/auth/models/auth_user.dart';
 import '../../features/dependents/repositories/firestore_dependents_repository.dart';
 import '../../features/exchanges/models/gift_exchange.dart';
+import '../../features/exchanges/repositories/draw_results_repository.dart';
 import '../../features/exchanges/repositories/firestore_exchange_participation_repository.dart';
 import '../../features/groups/models/family_group.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/invitations/models/group_invitation.dart';
 
 class FirestoreWorkspaceRepository implements WorkspaceRepository {
-  const FirestoreWorkspaceRepository(this._db);
+  const FirestoreWorkspaceRepository(this._db, {this.drawResults});
 
   final FirebaseFirestore _db;
+
+  @override
+  final DrawResultsRepository? drawResults;
 
   @override
   FirestoreDependentsRepository get dependents =>

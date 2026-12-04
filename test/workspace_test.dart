@@ -9,6 +9,9 @@ import 'package:intercambio_navideno/features/auth/models/auth_user.dart';
 import 'package:intercambio_navideno/features/dependents/models/dependent_profile.dart';
 import 'package:intercambio_navideno/features/dependents/repositories/dependents_repository.dart';
 import 'package:intercambio_navideno/features/exchanges/models/draw_restriction.dart';
+import 'package:intercambio_navideno/features/exchanges/models/draw_result.dart';
+import 'package:intercambio_navideno/features/exchanges/repositories/draw_results_repository.dart';
+import 'package:intercambio_navideno/features/exchanges/screens/administrative_draw_page.dart';
 import 'package:intercambio_navideno/features/exchanges/models/exchange_budget.dart';
 import 'package:intercambio_navideno/features/exchanges/models/exchange_participation.dart';
 import 'package:intercambio_navideno/features/exchanges/models/gift_exchange.dart';
@@ -25,11 +28,13 @@ import 'package:material_ui/material_ui.dart';
 import 'support/fake_auth_repository.dart';
 
 class _Workspace implements WorkspaceRepository {
-  _Workspace({this.dependents, this.role = GroupRole.owner});
+  _Workspace({this.dependents, this.role = GroupRole.owner, this.drawResults});
 
   @override
   final DependentsRepository? dependents;
   final GroupRole role;
+  @override
+  final DrawResultsRepository? drawResults;
 
   @override
   final _Participation participation = _Participation();
@@ -205,6 +210,76 @@ class _Workspace implements WorkspaceRepository {
   @override
   Future<void> cancelExchange(String groupId, String exchangeId) async {
     _setStatus(await getExchange(groupId, exchangeId), ExchangeStatus.canceled);
+  }
+}
+
+class _DrawResults implements DrawResultsRepository {
+  int publications = 0;
+  bool deviceAllowed = true;
+  bool _authenticated = false;
+  VoidCallback? onPublish;
+  final reveals = <String?>[];
+  final personalRequests = <String>[];
+
+  @override
+  Future<void> finalize(String groupId, String exchangeId) async {
+    publications++;
+    onPublish?.call();
+  }
+
+  @override
+  Future<PersonalDrawResult> personalResult(
+    String groupId,
+    String exchangeId,
+    String giverId,
+  ) async {
+    personalRequests.add(giverId);
+    return PersonalDrawResult(
+      recipientName: 'Destino privado',
+      deliveryDate: DateTime.utc(2027, 12, 24),
+      budgetCents: 45000,
+      notes: const GiftPreferences(likes: 'Libros de historia'),
+    );
+  }
+
+  @override
+  Future<List<DrawGiver>> givers(String groupId, String exchangeId) async =>
+      const [
+        (id: 'account_cuenta-1', name: 'Ana Torres'),
+        (id: 'linked_persona-2', name: 'Elena García'),
+      ];
+
+  @override
+  Future<List<RevealedAssignment>> reveal(
+    String groupId,
+    String exchangeId, {
+    String? giverId,
+  }) async {
+    if (!_authenticated) throw const WorkspaceFailure('Sesión antigua');
+    _authenticated = false;
+    reveals.add(giverId);
+    return [
+      (giverName: 'Ana Torres', recipientName: 'Elena García'),
+      if (giverId == null)
+        (giverName: 'Elena García', recipientName: 'Ana Torres'),
+    ];
+  }
+
+  @override
+  Set<DrawReauthMethod> get reauthMethods => {DrawReauthMethod.password};
+
+  @override
+  Future<bool> confirmOnDevice() async => deviceAllowed;
+
+  @override
+  Future<void> reauthenticate(
+    DrawReauthMethod method, {
+    String? password,
+  }) async {
+    if (password != 'clave ficticia') {
+      throw const WorkspaceFailure('Contraseña incorrecta.');
+    }
+    _authenticated = true;
   }
 }
 
@@ -1016,6 +1091,116 @@ void main() {
         findsOneWidget,
       );
       expect(repository.exchanges.single.status, ExchangeStatus.closed);
+    },
+  );
+
+  testWidgets('publica en el servidor y abre solo el regalo de la cuenta', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 1050);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = _DrawResults();
+    final repository = _Workspace(drawResults: service)
+      ..groups.add(const FamilyGroup('grupo', 'Familia A', ''))
+      ..exchanges.add(
+        GiftExchange(
+          id: 'regalos',
+          name: 'Regalo familiar',
+          description: '',
+          date: GiftExchange.calendarDay(DateTime.now()),
+          status: ExchangeStatus.closed,
+        ),
+      );
+    service.onPublish = () => repository._setStatus(
+      repository.exchanges.single,
+      ExchangeStatus.drawn,
+    );
+    repository.participation.eligible.addAll(const [
+      ExchangeParticipant(
+        sourceId: 'cuenta-1',
+        ownerUid: 'cuenta-1',
+        displayName: 'Ana Torres',
+        kind: ExchangeParticipantKind.account,
+      ),
+      ExchangeParticipant(
+        sourceId: 'persona-2',
+        ownerUid: 'cuenta-2',
+        displayName: 'Elena García',
+        kind: ExchangeParticipantKind.linked,
+      ),
+    ]);
+    repository.participation.entries['regalos'] = {
+      'account_cuenta-1',
+      'linked_persona-2',
+    };
+    await _start(tester, repository);
+    await _tap(tester, find.text('Intercambios'));
+    await _tap(tester, find.text('Ver detalle'));
+    await _tap(tester, find.text('Realizar sorteo'));
+    expect(find.text('Participantes elegibles: 2'), findsOneWidget);
+    await _tap(tester, find.text('Confirmar sorteo'));
+    expect(service.publications, 1);
+    expect(service.personalRequests, isEmpty);
+    expect(find.text('Destino privado'), findsNothing);
+    expect(find.text('Realizar sorteo'), findsNothing);
+    expect(find.text('¿Quién te Tocó?'), findsOneWidget);
+    await _tap(tester, find.text('¿Quién te Tocó?'));
+    expect(find.text('Destino privado'), findsNothing);
+    await _tap(tester, find.text('Abrir regalo'));
+    expect(service.personalRequests, ['account_cuenta-1']);
+    expect(find.text('Destino privado'), findsOneWidget);
+    expect(find.text('Libros de historia'), findsOneWidget);
+    expect(find.text(ExchangeBudget.label(45000)), findsOneWidget);
+  });
+
+  testWidgets(
+    'la revelación administrativa exige confirmación en cada apertura',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(900, 800);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = _DrawResults()..deviceAllowed = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AdministrativeDrawPage(
+            repository: service,
+            groupId: 'grupo',
+            exchangeId: 'regalos',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final eye = find.byTooltip('Revelar resultado de Ana Torres');
+      await _tap(tester, eye);
+      await _tap(tester, find.text('Continuar'));
+      expect(find.text('Contraseña'), findsNothing);
+      expect(service.reveals, isEmpty);
+
+      service.deviceAllowed = true;
+      await _tap(tester, eye);
+      await _tap(tester, find.text('Continuar'));
+      await tester.enterText(find.byType(TextField), 'incorrecta');
+      await _tap(tester, find.text('Confirmar contraseña'));
+      expect(find.text('Contraseña incorrecta.'), findsOneWidget);
+      expect(service.reveals, isEmpty);
+      await tester.enterText(find.byType(TextField), 'clave ficticia');
+      await _tap(tester, find.text('Confirmar contraseña'));
+      expect(service.reveals, ['account_cuenta-1']);
+      expect(find.text('Ana Torres regala a Elena García'), findsOneWidget);
+      await _tap(tester, find.text('Ocultar resultados'));
+      expect(find.text('Ana Torres regala a Elena García'), findsNothing);
+
+      await _tap(tester, find.text('Revelar todas las asignaciones'));
+      await _tap(tester, find.text('Continuar'));
+      expect(service.reveals, ['account_cuenta-1']);
+      await tester.enterText(find.byType(TextField), 'clave ficticia');
+      await _tap(tester, find.text('Confirmar contraseña'));
+      expect(service.reveals, ['account_cuenta-1', null]);
+      expect(find.text('Ana Torres regala a Elena García'), findsOneWidget);
+      expect(find.text('Elena García regala a Ana Torres'), findsOneWidget);
     },
   );
 

@@ -35,6 +35,8 @@ migrate_working_dir/
 
 # Firebase CLI, local configuration and private credentials
 /.firebase/
+/functions/node_modules/
+/functions/lib/
 .runtimeconfig.json
 /android/app/google-services.json
 .env

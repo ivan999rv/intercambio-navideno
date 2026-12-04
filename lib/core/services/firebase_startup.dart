@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../../features/auth/controllers/auth_controller.dart';
 import '../../features/auth/repositories/firestore_profile_repository.dart';
 import '../../features/auth/services/firebase_auth_service.dart';
+import '../../features/exchanges/repositories/functions_draw_results_repository.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 import '../../firebase_options.dart';
 import 'firestore_workspace_repository.dart';
@@ -37,6 +39,11 @@ Future<void> _connectEmulators() async {
       8080,
       automaticHostMapping: false,
     );
+    FirebaseFunctions.instance.useFunctionsEmulator(
+      host,
+      5001,
+      automaticHostMapping: false,
+    );
   } catch (_) {
     _emulatorSetup = null;
     rethrow;
@@ -54,5 +61,12 @@ AuthController createAuthController() => AuthController(
 );
 
 WorkspaceRepository? createWorkspaceRepository() => useFirebaseEmulators
-    ? FirestoreWorkspaceRepository(FirebaseFirestore.instance)
+    ? FirestoreWorkspaceRepository(
+        FirebaseFirestore.instance,
+        drawResults: FunctionsDrawResultsRepository(
+          FirebaseFunctions.instance,
+          FirebaseAuth.instance,
+          useEmulators: useFirebaseEmulators,
+        ),
+      )
     : null;

@@ -11,7 +11,7 @@ class FirebaseAuthService implements AuthRepository {
 
   final FirebaseAuth _auth;
   final bool useEmulators;
-  bool _googleInitialized = false;
+  static bool _googleInitialized = false;
 
   @override
   Stream<AuthUser?> watchSession() => _auth.userChanges().map(_mapUser);
@@ -108,19 +108,7 @@ class FirebaseAuthService implements AuthRepository {
           'Prueba el acceso simulado con Google desde la versión web.',
         );
       }
-      final google = GoogleSignIn.instance;
-      if (!_googleInitialized) {
-        await google.initialize();
-        _googleInitialized = true;
-      }
-      final account = await google.authenticate();
-      final idToken = account.authentication.idToken;
-      if (idToken == null || idToken.isEmpty) {
-        throw const AuthFailure('Google no pudo completar el acceso.');
-      }
-      await _auth.signInWithCredential(
-        GoogleAuthProvider.credential(idToken: idToken),
-      );
+      await _auth.signInWithCredential(await nativeGoogleCredential());
     } on GoogleSignInException catch (error) {
       if (error.code == GoogleSignInExceptionCode.canceled ||
           error.code == GoogleSignInExceptionCode.interrupted) {
@@ -141,6 +129,20 @@ class FirebaseAuthService implements AuthRepository {
       }
       throw _failure(error);
     }
+  }
+
+  static Future<OAuthCredential> nativeGoogleCredential() async {
+    final google = GoogleSignIn.instance;
+    if (!_googleInitialized) {
+      await google.initialize();
+      _googleInitialized = true;
+    }
+    final account = await google.authenticate();
+    final idToken = account.authentication.idToken;
+    if (idToken == null || idToken.isEmpty) {
+      throw const AuthFailure('Google no pudo completar el acceso.');
+    }
+    return GoogleAuthProvider.credential(idToken: idToken);
   }
 
   @override

@@ -1,6 +1,10 @@
 package com.toco.intercambios
 
 import android.content.Intent
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -8,6 +12,8 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var invitations: MethodChannel? = null
     private var listeningForLinks = false
+    private var drawProtection: MethodChannel? = null
+    private var biometricRequest: CancellationSignal? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -44,6 +50,54 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
             }
+        drawProtection = MethodChannel(messenger, "com.toco.intercambios/draw_protection").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "confirmReveal") confirmReveal(result)
+                else result.notImplemented()
+            }
+        }
+    }
+
+    private fun confirmReveal(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.success("unavailable")
+            return
+        }
+        val strength = BiometricManager.Authenticators.BIOMETRIC_STRONG
+        val manager = getSystemService(BiometricManager::class.java)
+        if (manager == null || manager.canAuthenticate(strength) != BiometricManager.BIOMETRIC_SUCCESS) {
+            result.success("unavailable")
+            return
+        }
+        if (biometricRequest != null) {
+            result.success("canceled")
+            return
+        }
+        val signal = CancellationSignal()
+        biometricRequest = signal
+        fun finish(decision: String) {
+            if (biometricRequest !== signal) return
+            biometricRequest = null
+            result.success(decision)
+        }
+        try {
+            BiometricPrompt.Builder(this)
+                .setTitle("Protege la sorpresa")
+                .setSubtitle("Confirma tu identidad para seguir al sorteo")
+                .setAllowedAuthenticators(strength)
+                .setNegativeButton("Cancelar", mainExecutor) { _, _ -> finish("canceled") }
+                .build()
+                .authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(value: BiometricPrompt.AuthenticationResult) {
+                        finish("confirmed")
+                    }
+                    override fun onAuthenticationError(code: Int, message: CharSequence) {
+                        finish("canceled")
+                    }
+                })
+        } catch (_: RuntimeException) {
+            finish("canceled")
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -55,6 +109,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        biometricRequest?.cancel()
+        drawProtection?.setMethodCallHandler(null)
+        drawProtection = null
         invitations?.setMethodCallHandler(null)
         invitations = null
         listeningForLinks = false
