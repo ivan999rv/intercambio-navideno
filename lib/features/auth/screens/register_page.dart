@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
 import '../controllers/auth_controller.dart';
 import '../validators/auth_validators.dart';
 import '../widgets/auth_fields.dart';
@@ -52,12 +53,13 @@ class _RegisterPageState extends State<RegisterPage> {
       child: Form(
         key: _form,
         child: AuthFormFrame(
-          title: 'Crea tu cuenta',
+          title: 'Las mejores sorpresas comienzan contigo',
+          subtitle: 'Crea tu cuenta para empezar.',
           children: [
             NameField(controller: _name),
-            const SizedBox(height: 16),
+            const SizedBox(height: TocoSpace.lg),
             EmailField(controller: _email),
-            const SizedBox(height: 16),
+            const SizedBox(height: TocoSpace.lg),
             PasswordField(
               controller: _password,
               label: 'Contraseña',
@@ -65,7 +67,7 @@ class _RegisterPageState extends State<RegisterPage> {
               helper: AuthValidators.passwordRequirements,
               validator: AuthValidators.newPassword,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: TocoSpace.lg),
             PasswordField(
               controller: _confirmation,
               label: 'Confirma tu contraseña',
@@ -74,7 +76,7 @@ class _RegisterPageState extends State<RegisterPage> {
                   AuthValidators.confirmation(value, _password.text),
               onSubmitted: _submit,
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: TocoSpace.xl),
             AuthNotices(message: controller.message, busy: busy),
             FilledButton(
               onPressed: busy ? null : _submit,

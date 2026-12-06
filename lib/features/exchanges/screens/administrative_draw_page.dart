@@ -35,7 +35,7 @@ class _AdministrativeDrawPageState extends State<AdministrativeDrawPage>
     });
   }
 
-  Future<void> _reveal([DrawGiver? person]) async {
+  Future<void> _reveal(DrawGiver person) async {
     if (busy || _confirming) return;
     _confirming = true;
     try {
@@ -43,11 +43,7 @@ class _AdministrativeDrawPageState extends State<AdministrativeDrawPage>
         context: context,
         useRootNavigator: false,
         builder: (context) => AlertDialog(
-          title: Text(
-            person == null
-                ? '¿Revelar todas las asignaciones?'
-                : '¿Revelar este resultado?',
-          ),
+          title: const Text('¿Revelar este resultado?'),
           content: const Text(
             'Ver esta información puede arruinar la sorpresa. Confirma tu identidad y revisa que nadie más esté mirando.',
           ),
@@ -82,19 +78,17 @@ class _AdministrativeDrawPageState extends State<AdministrativeDrawPage>
         rows = await widget.repository.reveal(
           widget.groupId,
           widget.exchangeId,
-          giverId: person?.id,
+          giverId: person.id,
         );
       });
       final results = rows;
-      if (results == null || !mounted) return;
+      if (results == null || results.length != 1 || !mounted) return;
       await showDialog<void>(
         context: context,
         useRootNavigator: false,
         builder: (context) => AlertDialog(
           scrollable: true,
-          title: Text(
-            person == null ? 'Asignaciones reveladas' : 'Resultado revelado',
-          ),
+          title: const Text('Resultado revelado'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -141,11 +135,6 @@ class _AdministrativeDrawPageState extends State<AdministrativeDrawPage>
             onRetry: _reload,
           )
         else ...[
-          OutlinedButton(
-            onPressed: busy ? null : () => _reveal(),
-            child: const Text('Revelar todas las asignaciones'),
-          ),
-          const SizedBox(height: 12),
           for (final person in snapshot.data!)
             WorkspaceCard(
               child: Row(

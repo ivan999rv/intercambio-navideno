@@ -1,15 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
+import '../../../shared/widgets/toco_feedback.dart';
+import '../../../shared/widgets/toco_layout.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../auth/models/auth_user.dart';
+import '../../dependents/models/dependent_profile.dart';
+import '../../dependents/screens/family_section.dart';
 import '../../dependents/screens/group_dependents_section.dart';
 import '../../exchanges/models/gift_exchange.dart';
 import '../../exchanges/screens/exchange_details_page.dart';
 import '../../exchanges/screens/exchange_form_page.dart';
 import '../../exchanges/widgets/exchange_card.dart';
 import '../../invitations/screens/group_invitations_page.dart';
+import '../../inclusion/inclusion_pages.dart';
+import '../../inclusion/inclusion_repository.dart';
 import '../models/family_group.dart';
 import '../repositories/workspace_repository.dart';
+import '../widgets/group_role_badge.dart';
 import 'group_form_page.dart';
 
 class GroupDetailsPage extends StatefulWidget {
@@ -31,6 +39,9 @@ class GroupDetailsPage extends StatefulWidget {
 class _GroupDetailsPageState extends State<GroupDetailsPage>
     with WorkspaceAction<GroupDetailsPage> {
   late Future<(GroupDetails, List<GiftExchange>)> _details = _load();
+  late Future<AsyncSnapshot<List<LinkedParticipant>>> _directory =
+      _loadDirectory();
+  late var _pending = widget.repository.inclusion?.watchPending(widget.groupId);
 
   Future<(GroupDetails, List<GiftExchange>)> _load() async {
     final detail = await widget.repository.groupDetails(
@@ -40,10 +51,23 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
     return (detail, await widget.repository.listExchanges(widget.groupId));
   }
 
+  Future<AsyncSnapshot<List<LinkedParticipant>>> _loadDirectory() async {
+    try {
+      final people = await widget.repository.dependents?.listGroupParticipants(
+        widget.groupId,
+      );
+      return AsyncSnapshot.withData(ConnectionState.done, people ?? []);
+    } catch (error, stack) {
+      return AsyncSnapshot.withError(ConnectionState.done, error, stack);
+    }
+  }
+
   void _reload() {
     final next = _load();
     setState(() {
       _details = next;
+      _directory = _loadDirectory();
+      _pending = widget.repository.inclusion?.watchPending(widget.groupId);
     });
   }
 
@@ -60,17 +84,49 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
     if (changed != null && mounted) _reload();
   }
 
-  Future<void> _newExchange() async {
+  Future<void> _newExchange(String groupName) async {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => ExchangeFormPage(
           repository: widget.repository,
           groupId: widget.groupId,
           creatorUid: widget.user.uid,
+          groupName: groupName,
         ),
       ),
     );
     if (changed == true && mounted) _reload();
+  }
+
+  Future<void> _linkPerson() async {
+    final workspace = widget.repository;
+    final uid = widget.user.uid;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => DependentsPage(
+          repository: workspace.dependents!,
+          uid: uid,
+          loadGroups: () => workspace.listGroups(uid),
+          personalProfiles: workspace.personalProfiles,
+          inclusion: workspace.inclusion,
+          initialGroupId: widget.groupId,
+        ),
+      ),
+    );
+    if (mounted) _reload();
+  }
+
+  Future<void> _openRequests() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => GroupRequestsPage(
+          repository: widget.repository.inclusion!,
+          groupId: widget.groupId,
+          uid: widget.user.uid,
+        ),
+      ),
+    );
+    if (mounted) _reload();
   }
 
   Future<void> _openExchange(GiftExchange exchange) async {
@@ -129,110 +185,226 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
     });
   }
 
-  Widget _member(GroupMember member, GroupRole viewer) {
-    final canEdit = viewer == GroupRole.owner && member.role != GroupRole.owner;
-    return WorkspaceCard(
-      child: Row(
-        children: [
-          Icon(
-            member.role.canManage
-                ? Icons.verified_user_outlined
-                : Icons.person_outline,
+  Widget? _memberAction(GroupMember member, GroupRole viewer) {
+    if (viewer != GroupRole.owner || member.role == GroupRole.owner) {
+      return null;
+    }
+    return WorkspaceMenu<GroupRole>(
+      label: 'Cambiar rol de ${member.displayName}',
+      enabled: !busy,
+      onSelected: (role) => act(() async {
+        await widget.repository.changeRole(widget.groupId, member.uid, role);
+        if (mounted) _reload();
+      }),
+      itemBuilder: (context) => [
+        for (final role in [GroupRole.member, GroupRole.admin])
+          PopupMenuItem(
+            value: role,
+            enabled: member.role != role,
+            child: Text(role.label),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [Text(member.displayName), Text(member.role.label)],
-            ),
-          ),
-          if (canEdit)
-            PopupMenuButton<GroupRole>(
-              tooltip: 'Cambiar rol de ${member.displayName}',
-              enabled: !busy,
-              onSelected: (role) => act(() async {
-                await widget.repository.changeRole(
-                  widget.groupId,
-                  member.uid,
-                  role,
-                );
-                if (mounted) _reload();
-              }),
-              itemBuilder: (context) => [
-                for (final role in [GroupRole.member, GroupRole.admin])
-                  PopupMenuItem(
-                    value: role,
-                    enabled: member.role != role,
-                    child: Text(role.label),
-                  ),
-              ],
-            ),
-        ],
-      ),
+      ],
     );
   }
 
-  List<Widget> _body(GroupDetails detail, List<GiftExchange> exchanges) {
-    final role = detail.role;
-    return [
-      WorkspaceHeading(detail.group.name),
-      if (detail.group.description.isNotEmpty) Text(detail.group.description),
-      const SizedBox(height: 12),
-      if (role.canManage)
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            FilledButton(
-              onPressed: busy ? null : _invitations,
-              child: const Text('Invitar integrantes'),
+  Widget _presentation(GroupDetails detail, int? total) => DecoratedBox(
+    decoration: const BoxDecoration(
+      color: TocoPalette.cherry,
+      borderRadius: BorderRadius.all(Radius.circular(TocoRadius.feature)),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.all(TocoSpace.xl),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TocoIconBadge(
+              icon: Icons.groups_outlined,
+              color: TocoPalette.goldSoft,
+              background: TocoPalette.cherryDeep,
             ),
-            OutlinedButton(
-              onPressed: busy ? null : () => _edit(detail.group),
-              child: const Text('Editar grupo'),
+          ),
+          const SizedBox(height: TocoSpace.md),
+          Text(
+            detail.group.name,
+            style: Theme.of(context).textTheme.headlineSmall
+                ?.copyWith(color: TocoPalette.white),
+          ),
+          if (detail.group.description.isNotEmpty) ...[
+            const SizedBox(height: TocoSpace.sm),
+            Text(
+              detail.group.description,
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: TocoPalette.white),
             ),
           ],
-        ),
+          const SizedBox(height: TocoSpace.lg),
+          const Divider(height: 1, color: TocoPalette.gold),
+          const SizedBox(height: TocoSpace.md),
+          Wrap(
+            spacing: TocoSpace.md,
+            runSpacing: TocoSpace.sm,
+            children: [
+              GroupRoleBadge(detail.role, ownRole: true),
+              if (total != null)
+                TocoStatusBadge(
+                  total == 1 ? '1 persona activa' : '$total personas activas',
+                  color: TocoPalette.white,
+                  background: TocoPalette.cherryDeep,
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _actions(GroupDetails detail) => StreamBuilder<List<InclusionRequest>>(
+    stream: detail.role.canManage ? _pending : null,
+    builder: (context, snapshot) => LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+        final columns = switch (constraints.maxWidth / scale) {
+          >= 752 => 4,
+          >= 304 => 2,
+          _ => 1,
+        };
+        final labelLines = columns == 1 ? 1 : 2;
+        return TocoActionGrid(
+          maxColumns: columns,
+          children: [
+            if (detail.role.canManage)
+              TocoActionButton(
+                icon: Icons.mail_outline,
+                label: 'Invitar integrantes',
+                labelLines: labelLines,
+                primary: true,
+                onPressed: busy ? null : _invitations,
+              ),
+            if (widget.repository.dependents != null &&
+                widget.repository.inclusion != null)
+              TocoActionButton(
+                icon: Icons.person_add_outlined,
+                label: 'Vincular persona',
+                labelLines: labelLines,
+                primary: !detail.role.canManage,
+                onPressed: busy ? null : _linkPerson,
+              ),
+            if (detail.role.canManage && _pending != null)
+              TocoActionButton(
+                icon: Icons.inbox_outlined,
+                label: snapshot.hasData
+                    ? 'Solicitudes pendientes (${snapshot.data!.length})'
+                    : 'Solicitudes pendientes',
+                labelLines: labelLines,
+                onPressed: busy ? null : _openRequests,
+              ),
+            if (detail.role.canManage)
+              TocoActionButton(
+                icon: Icons.edit_outlined,
+                label: 'Editar grupo',
+                labelLines: labelLines,
+                onPressed: busy ? null : () => _edit(detail.group),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+
+  List<Widget> _body(
+    GroupDetails detail,
+    List<GiftExchange> exchanges,
+    AsyncSnapshot<List<LinkedParticipant>> directory,
+  ) {
+    final role = detail.role;
+    final members = {for (final member in detail.members) member.uid: member};
+    final linked = {
+      for (final link in directory.data ?? const <LinkedParticipant>[])
+        if (members.containsKey(link.guardianUid))
+          (link.guardianUid, link.dependentId): link,
+    };
+    final total = directory.hasData ? members.length + linked.length : null;
+    final create = role.canManage
+        ? TocoActionButton(
+            icon: Icons.add,
+            label: 'Crear intercambio',
+            primary: true,
+            onPressed: busy ? null : () => _newExchange(detail.group.name),
+          )
+        : null;
+    return [
+      const SizedBox(height: TocoSpace.sm),
+      _presentation(detail, total),
+      if (role.canManage ||
+          (widget.repository.dependents != null &&
+              widget.repository.inclusion != null)) ...[
+        const TocoSectionTitle('Acciones del grupo'),
+        _actions(detail),
+      ],
       WorkspaceNotice(message: failure, busy: busy),
-      WorkspaceHeading('Integrantes (${detail.members.length})'),
-      ...detail.members.map((member) => _member(member, role)),
-      if (widget.repository.dependents case final repository?)
-        GroupDependentsSection(
-          repository: repository,
-          groupId: detail.group.id,
-        ),
-      const WorkspaceHeading('Intercambios'),
-      if (role.canManage)
+      TocoSectionTitle('Integrantes', count: total),
+      if (directory.hasError)
+        WorkspaceNotice(
+          message: 'No se pudo completar la lista de integrantes.',
+          onRetry: _reload,
+        )
+      else if (!directory.hasData)
+        const WorkspaceNotice(busy: true),
+      GroupRoster(
+        members: members.values,
+        linked: linked.values,
+        memberAction: (member) => _memberAction(member, role),
+      ),
+      const TocoSectionTitle('Intercambios'),
+      if (exchanges.isEmpty)
+        WorkspaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const TocoItemHeading(
+                leading: TocoIconBadge(icon: Icons.card_giftcard_outlined),
+                title: 'Aún no hay intercambios',
+                subtitle: Text('Los intercambios del grupo aparecerán aquí.'),
+              ),
+              if (create != null) ...[
+                const SizedBox(height: TocoSpace.lg),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: create,
+                ),
+              ],
+            ],
+          ),
+        )
+      else ...[
+        if (create != null) ...[
+          Align(alignment: AlignmentDirectional.centerStart, child: create),
+          const SizedBox(height: TocoSpace.sm),
+        ],
+        for (final exchange in exchanges)
+          ExchangeCard(
+            exchange: exchange,
+            onOpen: busy ? null : () => _openExchange(exchange),
+            onAdvance: role.canManage && exchange.status.next != null && !busy
+                ? () => act(() async {
+                    await widget.repository.advanceExchange(
+                      widget.groupId,
+                      exchange,
+                    );
+                    if (mounted) _reload();
+                  })
+                : null,
+          ),
+      ],
+      if (role != GroupRole.owner)
         Align(
           alignment: AlignmentDirectional.centerStart,
-          child: FilledButton.icon(
-            onPressed: busy ? null : _newExchange,
-            icon: const Icon(Icons.add),
-            label: const Text('Crear intercambio'),
+          child: TextButton(
+            onPressed: busy ? null : _leave,
+            child: const Text('Abandonar grupo'),
           ),
-        ),
-      const SizedBox(height: 12),
-      if (exchanges.isEmpty)
-        const Text('Este grupo todavía no tiene intercambios.'),
-      ...exchanges.map(
-        (exchange) => ExchangeCard(
-          exchange: exchange,
-          onOpen: busy ? null : () => _openExchange(exchange),
-          onAdvance: role.canManage && exchange.status.next != null && !busy
-              ? () => act(() async {
-                  await widget.repository.advanceExchange(
-                    widget.groupId,
-                    exchange,
-                  );
-                  if (mounted) _reload();
-                })
-              : null,
-        ),
-      ),
-      if (role != GroupRole.owner)
-        TextButton(
-          onPressed: busy ? null : _leave,
-          child: const Text('Abandonar grupo'),
         ),
     ];
   }
@@ -243,6 +415,15 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
         future: _details,
         builder: (context, snapshot) => WorkspacePage(
           title: 'Detalle del grupo',
+          wrapTitle: true,
+          maxWidth: 820,
+          actions: [
+            IconButton(
+              onPressed: busy ? null : _reload,
+              tooltip: 'Actualizar integrantes y grupo',
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
           children: [
             if (snapshot.connectionState != ConnectionState.done)
               const WorkspaceNotice(busy: true)
@@ -252,7 +433,17 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
                 onRetry: _reload,
               )
             else
-              ..._body(snapshot.data!.$1, snapshot.data!.$2),
+              FutureBuilder<AsyncSnapshot<List<LinkedParticipant>>>(
+                future: _directory,
+                builder: (_, directory) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _body(
+                    snapshot.data!.$1,
+                    snapshot.data!.$2,
+                    directory.data ?? const AsyncSnapshot.waiting(),
+                  ),
+                ),
+              ),
           ],
         ),
       );

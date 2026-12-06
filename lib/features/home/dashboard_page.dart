@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_config.dart';
+import '../../app/theme/toco_theme.dart';
+import '../../shared/widgets/toco_feedback.dart';
 import '../../shared/widgets/workspace_widgets.dart';
 import '../auth/controllers/auth_controller.dart';
 import '../dependents/screens/family_section.dart';
@@ -11,8 +13,11 @@ import '../groups/models/family_group.dart';
 import '../groups/repositories/workspace_repository.dart';
 import '../groups/screens/group_details_page.dart';
 import '../groups/screens/group_form_page.dart';
+import '../inclusion/inclusion_pages.dart';
 import '../invitations/screens/join_group_page.dart';
 import 'profile_page.dart';
+import 'widgets/dashboard_widgets.dart';
+import 'widgets/home_hero.dart';
 
 enum _DashboardAction { dependents, profile, signOut }
 
@@ -33,7 +38,13 @@ class _DashboardPageState extends State<DashboardPage> {
     Icons.card_giftcard_outlined,
     Icons.person_outline,
   ];
+  static const _selectedIcons = [
+    Icons.home_rounded,
+    Icons.card_giftcard_rounded,
+    Icons.person_rounded,
+  ];
   int _selected = 0;
+  final _roles = <String, Future<GroupRole?>>{};
   late Future<(List<FamilyGroup>, List<UpcomingExchange>)>? _data = _load();
 
   Future<(List<FamilyGroup>, List<UpcomingExchange>)>? _load() {
@@ -64,6 +75,7 @@ class _DashboardPageState extends State<DashboardPage> {
   void _refresh() {
     final next = _load();
     setState(() {
+      _roles.clear();
       _data = next;
     });
   }
@@ -81,6 +93,48 @@ class _DashboardPageState extends State<DashboardPage> {
           repository: repository,
           uid: uid,
           loadGroups: () => workspace.listGroups(uid),
+          personalProfiles: workspace.personalProfiles,
+          inclusion: workspace.inclusion,
+        ),
+      ),
+    );
+  }
+
+  void _openRequests(String groupId, {String? requestId}) {
+    final uid = widget.controller.user?.uid;
+    final inclusion = widget.repository?.inclusion;
+    if (uid == null || inclusion == null) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => GroupRequestsPage(
+          repository: inclusion,
+          uid: uid,
+          groupId: groupId,
+          requestId: requestId,
+          onOpenGroup: () => _openGroup(groupId),
+        ),
+      ),
+    );
+  }
+
+  void _openNotifications() {
+    final uid = widget.controller.user?.uid;
+    final inclusion = widget.repository?.inclusion;
+    if (uid == null || inclusion == null) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => NotificationsPage(
+          repository: inclusion,
+          uid: uid,
+          onRequest: (event) {
+            if (event.exchangeId case final exchangeId?) {
+              _openExchangeDetails(event.groupId, exchangeId);
+            } else if (event.requestId case final requestId?) {
+              _openRequests(event.groupId, requestId: requestId);
+            }
+          },
+          onPending: _openRequests,
+          onGroup: _openGroup,
         ),
       ),
     );
@@ -149,134 +203,121 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
-  List<Widget> _intro() {
-    final name = widget.controller.user?.displayName?.trim();
-    final theme = Theme.of(context);
-    final canWrite = widget.repository != null;
-    return [
-      Row(
-        children: [
-          Expanded(
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Image.asset(
+  Widget _header(double gutter) => DecoratedBox(
+    decoration: const BoxDecoration(
+      color: TocoPalette.white,
+      border: Border(bottom: BorderSide(color: TocoPalette.border)),
+    ),
+    child: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1080),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: gutter,
+            vertical: TocoSpace.sm,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Image.asset(
                 AppConfig.logo,
-                width: 160,
+                width: 135,
                 semanticLabel: AppConfig.name,
               ),
-            ),
-          ),
-          WorkspaceMenu<_DashboardAction>(
-            label: 'Menú principal',
-            onSelected: _selectAction,
-            itemBuilder: (_) => [
-              if (widget.repository?.dependents != null)
-                const PopupMenuItem(
-                  value: _DashboardAction.dependents,
-                  child: Text('Personas a mi cargo'),
-                ),
-              const PopupMenuItem(
-                value: _DashboardAction.profile,
-                child: Text('Mi perfil'),
-              ),
-              const PopupMenuItem(
-                value: _DashboardAction.signOut,
-                child: Text('Cerrar sesión'),
+              const Spacer(),
+              if (widget.repository?.inclusion case final inbox?)
+                if (widget.controller.user?.uid case final uid?)
+                  NotificationBell(
+                    key: ValueKey(uid),
+                    repository: inbox,
+                    uid: uid,
+                    onPressed: _openNotifications,
+                  ),
+              WorkspaceMenu<_DashboardAction>(
+                label: 'Menú principal',
+                onSelected: _selectAction,
+                itemBuilder: (_) => [
+                  if (widget.repository?.dependents != null)
+                    const PopupMenuItem(
+                      value: _DashboardAction.dependents,
+                      child: _DashboardMenuItem(
+                        Icons.family_restroom_outlined,
+                        'Personas a mi cargo',
+                      ),
+                    ),
+                  const PopupMenuItem(
+                    value: _DashboardAction.profile,
+                    child: _DashboardMenuItem(
+                      Icons.person_outline,
+                      'Mi perfil',
+                    ),
+                  ),
+                  const PopupMenuDivider(height: TocoSpace.md),
+                  const PopupMenuItem(
+                    value: _DashboardAction.signOut,
+                    child: _DashboardMenuItem(
+                      Icons.logout,
+                      'Cerrar sesión',
+                      color: TocoPalette.error,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-        ],
-      ),
-      const SizedBox(height: 12),
-      WorkspaceCard(
-        tint: const Color(0xFFFFF8EC),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              Icons.card_giftcard_outlined,
-              color: theme.colorScheme.secondary,
-            ),
-            const SizedBox(height: 8),
-            WorkspaceHeading(
-              name == null || name.isEmpty ? '¡Hola!' : '¡Hola, $name!',
-            ),
-            const Text(AppConfig.tagline),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed: canWrite ? _create : null,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Crear grupo'),
-                ),
-                OutlinedButton(
-                  onPressed: canWrite ? _join : null,
-                  child: const Text('Unirme a un grupo'),
-                ),
-              ],
-            ),
-          ],
         ),
       ),
-    ];
-  }
+    ),
+  );
 
-  List<Widget> _groups(List<FamilyGroup> groups) => [
-    const WorkspaceHeading('Mis grupos'),
-    if (groups.isEmpty)
-      const WorkspaceCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Tu primera sorpresa te espera',
-              style: TextStyle(fontWeight: FontWeight.w700),
-            ),
-            SizedBox(height: 6),
-            Text('Crea un grupo o únete a tu familia'),
-          ],
-        ),
-      ),
-    for (final group in groups)
-      WorkspaceCard(
-        onTap: () => _openGroup(group.id),
-        child: Row(
-          children: [
-            const Icon(Icons.groups_outlined),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    group.name,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  if (group.description.isNotEmpty)
-                    Text(
-                      group.description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right),
-          ],
-        ),
-      ),
-  ];
+  Future<GroupRole?> _groupRole(String id) => _roles.putIfAbsent(id, () async {
+    final uid = widget.controller.user?.uid;
+    final repository = widget.repository;
+    if (uid == null || repository == null) return null;
+    return (await repository.groupDetails(id, uid)).role;
+  });
 
-  Future<void> _openExchange(UpcomingExchange item) async {
+  Widget _groupHeading(int count) => _DashboardSectionTitle(
+    'Mis grupos',
+    trailing: Padding(
+      padding: const EdgeInsets.only(top: TocoSpace.md),
+      child: Semantics(
+        label: count == 1 ? '1 grupo' : '$count grupos',
+        excludeSemantics: true,
+        child: TocoStatusBadge('$count'),
+      ),
+    ),
+  );
+
+  Widget _groups(List<FamilyGroup> groups) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (groups.isEmpty)
+        const TocoEmptyState(
+          icon: Icons.groups_outlined,
+          title: 'Tu primera sorpresa te espera',
+          message: 'Crea un grupo o únete a tu familia.',
+        ),
+      for (final group in groups)
+        HomeGroupCard(
+          key: ValueKey(group.id),
+          group: group,
+          role: _groupRole(group.id),
+          onOpen: () => _openGroup(group.id),
+        ),
+    ],
+  );
+
+  Future<void> _openExchange(UpcomingExchange item) =>
+      _openExchangeDetails(item.groupId, item.exchange.id);
+
+  Future<void> _openExchangeDetails(String groupId, String exchangeId) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ExchangeDetailsPage(
           repository: widget.repository!,
-          groupId: item.groupId,
-          exchangeId: item.exchange.id,
+          groupId: groupId,
+          exchangeId: exchangeId,
           uid: widget.controller.user!.uid,
         ),
       ),
@@ -284,75 +325,204 @@ class _DashboardPageState extends State<DashboardPage> {
     if (mounted) _refresh();
   }
 
-  List<Widget> _exchanges(List<UpcomingExchange> items) {
-    final overview = _selected == 0;
-    final today = GiftExchange.calendarDay(DateTime.now());
-    final visible = overview
-        ? items
-              .where(
-                (item) =>
-                    !item.exchange.date.isBefore(today) &&
-                    item.exchange.status != ExchangeStatus.draft &&
-                    item.exchange.status != ExchangeStatus.finished &&
-                    item.exchange.status != ExchangeStatus.canceled,
-              )
-              .take(3)
-        : items;
-    return [
-      WorkspaceHeading(overview ? 'Próximos intercambios' : 'Intercambios'),
-      if (visible.isEmpty)
-        Text(
-          overview
-              ? 'Aún no tienes intercambios próximos.'
-              : 'Aún no tienes intercambios.',
-        ),
-      for (final item in visible)
-        ExchangeCard(
-          exchange: item.exchange,
-          groupName: item.groupName,
-          onOpen: () => _openExchange(item),
-        ),
-    ];
+  Widget _refreshButton() => TextButton.icon(
+    onPressed: _refresh,
+    icon: const Icon(Icons.refresh_rounded, size: 18),
+    label: const Text('Actualizar'),
+  );
+
+  Widget _upcomingHeading() => _DashboardSectionTitle(
+    'Próximos intercambios',
+    trailing: IconButton(
+      tooltip: 'Actualizar grupos e intercambios',
+      onPressed: _refresh,
+      icon: const Icon(Icons.refresh_rounded, size: 22),
+      color: TocoPalette.cherry,
+    ),
+  );
+
+  Widget _upcoming(List<UpcomingExchange> items, DateTime today) {
+    final visible = items
+        .where(
+          (item) =>
+              !item.exchange.date.isBefore(today) &&
+              item.exchange.status != ExchangeStatus.draft &&
+              item.exchange.status != ExchangeStatus.finished &&
+              item.exchange.status != ExchangeStatus.canceled,
+        )
+        .take(3);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (visible.isEmpty)
+          const TocoEmptyState(
+            icon: Icons.card_giftcard_outlined,
+            title: 'Las sorpresas están por llegar.',
+            message: 'Aquí aparecerán tus próximos intercambios.',
+          ),
+        for (final item in visible)
+          HomeExchangeCard(
+            item: item,
+            today: today,
+            onOpen: () => _openExchange(item),
+          ),
+      ],
+    );
+  }
+
+  Widget _dashboardData(
+    (List<FamilyGroup>, List<UpcomingExchange>) data,
+    DateTime today,
+  ) => LayoutBuilder(
+    builder: (context, constraints) {
+      final groupHeading = _groupHeading(data.$1.length);
+      final exchangeHeading = _upcomingHeading();
+      final groups = _groups(data.$1);
+      final exchanges = _upcoming(data.$2, today);
+      if (HomeColumns.fit(context, constraints.maxWidth)) {
+        return Column(
+          children: [
+            HomeColumns(
+              left: groupHeading,
+              right: exchangeHeading,
+              matchHeight: true,
+            ),
+            HomeColumns(left: groups, right: exchanges),
+          ],
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          groupHeading,
+          groups,
+          const SizedBox(height: TocoSpace.lg),
+          exchangeHeading,
+          exchanges,
+        ],
+      );
+    },
+  );
+
+  Widget? _dataNotice(
+    AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> snapshot,
+  ) {
+    if (_data == null) {
+      return const WorkspaceNotice(
+        message: 'Los grupos e intercambios están disponibles en el entorno local de pruebas.',
+      );
+    }
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const WorkspaceNotice(busy: true);
+    }
+    if (snapshot.hasError) {
+      return WorkspaceNotice(
+        message: workspaceMessage(snapshot.error!),
+        onRetry: _refresh,
+      );
+    }
+    return null;
+  }
+
+  Widget _overview(
+    AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> snapshot,
+  ) => LayoutBuilder(
+    builder: (context, constraints) {
+      final gutter = constraints.maxWidth >= 700
+          ? TocoSpace.xxl
+          : TocoSpace.lg + TocoSpace.xs;
+      final today = GiftExchange.calendarDay(DateTime.now());
+      final notice = _dataNotice(snapshot);
+      return Column(
+        children: [
+          _header(gutter),
+          Expanded(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1080),
+                child: ListView(
+                  key: const PageStorageKey('dashboard-overview'),
+                  padding: EdgeInsets.fromLTRB(
+                    gutter,
+                    TocoSpace.xl,
+                    gutter,
+                    TocoSpace.xxl,
+                  ),
+                  children: [
+                    HomeGreeting(
+                      name: widget.controller.user?.displayName?.trim(),
+                      today: today,
+                    ),
+                    const SizedBox(height: TocoSpace.xl),
+                    const HomeHero(),
+                    const SizedBox(height: TocoSpace.lg),
+                    HomeQuickActions(
+                      onCreate: widget.repository == null ? null : _create,
+                      onJoin: widget.repository == null ? null : _join,
+                    ),
+                    const SizedBox(height: TocoSpace.lg),
+                    if (notice != null)
+                      notice
+                    else
+                      _dashboardData(snapshot.data!, today),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _exchangeList(
+    AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> snapshot,
+  ) {
+    final notice = _dataNotice(snapshot);
+    return WorkspaceContent(
+      children: [
+        if (notice != null)
+          notice
+        else ...[
+          const WorkspaceHeading('Mis intercambios'),
+          if (snapshot.data!.$2.isEmpty)
+            const TocoEmptyState(
+              icon: Icons.card_giftcard_outlined,
+              title: 'Aún no tienes intercambios.',
+              message:
+                  'Los intercambios aparecen cuando se crean en tus grupos.',
+            ),
+          for (final item in snapshot.data!.$2)
+            ExchangeCard(
+              exchange: item.exchange,
+              groupName: item.groupName,
+              onOpen: () => _openExchange(item),
+            ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: _refreshButton(),
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _selectedContent() {
     if (_selected == 2) {
       return ListenableBuilder(
         listenable: widget.controller,
-        builder: (context, child) => ProfilePage(controller: widget.controller),
+        builder: (context, child) => ProfilePage(
+          controller: widget.controller,
+          repository: widget.repository?.personalProfiles,
+        ),
       );
     }
 
     return FutureBuilder<(List<FamilyGroup>, List<UpcomingExchange>)>(
       future: _data,
-      builder: (context, snapshot) => WorkspaceContent(
-        children: [
-          if (_selected == 0) ..._intro(),
-          if (_data == null)
-            const WorkspaceNotice(
-              message: 'Los grupos e intercambios están disponibles en el entorno local de pruebas.',
-            )
-          else if (snapshot.connectionState != ConnectionState.done)
-            const WorkspaceNotice(busy: true)
-          else if (snapshot.hasError)
-            WorkspaceNotice(
-              message: workspaceMessage(snapshot.error!),
-              onRetry: _refresh,
-            )
-          else ...[
-            if (_selected == 0) ..._groups(snapshot.data!.$1),
-            ..._exchanges(snapshot.data!.$2),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                onPressed: _refresh,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Actualizar'),
-              ),
-            ),
-          ],
-        ],
-      ),
+      builder: (context, snapshot) =>
+          _selected == 0 ? _overview(snapshot) : _exchangeList(snapshot),
     );
   }
 
@@ -361,40 +531,122 @@ class _DashboardPageState extends State<DashboardPage> {
     builder: (context, constraints) {
       final wide = constraints.maxWidth >= 820;
       return Scaffold(
+        backgroundColor: TocoPalette.ivory,
         body: Row(
           children: [
-            if (wide)
-              NavigationRail(
-                selectedIndex: _selected,
-                onDestinationSelected: _select,
-                labelType: NavigationRailLabelType.all,
-                minWidth: 128,
-                scrollable: true,
-                destinations: [
-                  for (var i = 0; i < _labels.length; i++)
-                    NavigationRailDestination(
-                      icon: Icon(_icons[i]),
-                      label: Text(_labels[i]),
-                    ),
-                ],
+            if (wide) ...[
+              ColoredBox(
+                color: TocoPalette.white,
+                child: SafeArea(
+                  right: false,
+                  child: NavigationRail(
+                    selectedIndex: _selected,
+                    onDestinationSelected: _select,
+                    labelType: NavigationRailLabelType.all,
+                    minWidth: 128,
+                    groupAlignment: -0.9,
+                    scrollable: true,
+                    destinations: [
+                      for (var i = 0; i < _labels.length; i++)
+                        NavigationRailDestination(
+                          icon: Icon(_icons[i]),
+                          selectedIcon: Icon(_selectedIcons[i]),
+                          label: Text(_labels[i]),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-            Expanded(child: SafeArea(child: _selectedContent())),
+              const VerticalDivider(width: 1),
+            ],
+            Expanded(
+              child: SafeArea(
+                left: !wide,
+                bottom: wide,
+                child: _selectedContent(),
+              ),
+            ),
           ],
         ),
         bottomNavigationBar: wide
             ? null
-            : NavigationBar(
-                selectedIndex: _selected,
-                onDestinationSelected: _select,
-                destinations: [
-                  for (var i = 0; i < _labels.length; i++)
-                    NavigationDestination(
-                      icon: Icon(_icons[i]),
-                      label: _labels[i],
-                    ),
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Divider(height: 1),
+                  NavigationBar(
+                    animationDuration: TocoMotion.durationOf(context),
+                    selectedIndex: _selected,
+                    onDestinationSelected: _select,
+                    destinations: [
+                      for (var i = 0; i < _labels.length; i++)
+                        NavigationDestination(
+                          icon: Icon(_icons[i]),
+                          selectedIcon: Icon(_selectedIcons[i]),
+                          label: _labels[i],
+                        ),
+                    ],
+                  ),
                 ],
               ),
       );
     },
+  );
+}
+
+class _DashboardSectionTitle extends StatelessWidget {
+  const _DashboardSectionTitle(this.title, {required this.trailing});
+
+  final String title;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: TocoSpace.sm),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(top: TocoSpace.sm),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: TocoSpace.xs),
+          trailing,
+        ],
+      ),
+    ),
+  );
+}
+
+class _DashboardMenuItem extends StatelessWidget {
+  const _DashboardMenuItem(
+    this.icon,
+    this.label, {
+    this.color = TocoPalette.ink,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(icon, color: color, size: 20),
+      const SizedBox(width: TocoSpace.md),
+      Expanded(
+        child: Text(label, style: TextStyle(color: color)),
+      ),
+    ],
   );
 }

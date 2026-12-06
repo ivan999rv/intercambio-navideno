@@ -4,6 +4,8 @@ import '../../exchanges/models/gift_exchange.dart';
 import '../../exchanges/repositories/draw_results_repository.dart';
 import '../../exchanges/repositories/exchange_participation_repository.dart';
 import '../../invitations/models/group_invitation.dart';
+import '../../inclusion/inclusion_repository.dart';
+import '../../profiles/personal_profiles_repository.dart';
 import '../models/family_group.dart';
 
 class WorkspaceFailure implements Exception {
@@ -16,6 +18,8 @@ abstract interface class WorkspaceRepository {
   DependentsRepository? get dependents;
   ExchangeParticipationRepository get participation;
   DrawResultsRepository? get drawResults;
+  PersonalProfilesRepository? get personalProfiles;
+  InclusionRepository? get inclusion;
 
   Future<List<FamilyGroup>> listGroups(String uid);
   Future<GroupDetails> groupDetails(String groupId, String uid);

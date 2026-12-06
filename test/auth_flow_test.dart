@@ -72,7 +72,10 @@ void main() {
       final profiles = _Profiles();
       await _show(tester, auth, profiles: profiles);
       await _tap(tester, '¿No tienes cuenta? Regístrate');
-      expect(find.text('Crea tu cuenta'), findsOneWidget);
+      expect(
+        find.text('Las mejores sorpresas comienzan contigo'),
+        findsOneWidget,
+      );
       await _type(tester, 0, 'Ana Torres');
       await _type(tester, 1, 'ana@example.test');
       await _type(tester, 2, 'clave-ficticia');
@@ -229,6 +232,7 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await _show(tester, FakeAuthRepository());
+    expect(find.text('¡Qué gusto verte!'), findsOneWidget);
     for (final type in [FilledButton, OutlinedButton, TextButton]) {
       final buttons = find.byType(type);
       for (var index = 0; index < buttons.evaluate().length; index++) {
@@ -253,5 +257,33 @@ void main() {
     await tester.pump();
     expect(tester.widget<EditableText>(password).obscureText, isFalse);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('con teclado abierto el formulario sigue desplazable a 320 px', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 620);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final auth = FakeAuthRepository();
+    await _show(tester, auth);
+
+    await _type(tester, 0, 'ana@example.test');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    await _type(tester, 1, 'clave-ficticia');
+    await tester.pumpAndSettle();
+    final signIn = find.widgetWithText(FilledButton, 'Iniciar sesión');
+    await Scrollable.ensureVisible(tester.element(signIn), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(signIn.hitTestable(), findsOneWidget);
+    expect(tester.getRect(signIn).bottom, lessThanOrEqualTo(360));
+    expect(tester.takeException(), isNull);
+    await _tap(tester, 'Iniciar sesión');
+    expect(auth.signInRequests, 1);
   });
 }

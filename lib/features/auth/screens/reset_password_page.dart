@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
 import '../controllers/auth_controller.dart';
 import '../widgets/auth_fields.dart';
 import '../widgets/auth_form_frame.dart';
@@ -48,14 +49,19 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
       key: _form,
       child: AuthFormFrame(
         title: 'Recupera tu contraseña',
+        icon: Icons.lock_reset_outlined,
+        subtitle: _sent
+            ? null
+            : 'Te enviaremos un enlace al correo de tu cuenta.',
         children: [
           if (_sent)
             const AuthNotices(
               message: 'Si hay una cuenta con ese correo, recibirás un enlace para cambiar tu contraseña.',
+              informational: true,
             )
           else ...[
             EmailField(controller: _email, onSubmitted: _submit),
-            const SizedBox(height: 20),
+            const SizedBox(height: TocoSpace.xl),
             AuthNotices(message: controller.message, busy: busy),
             FilledButton(
               onPressed: busy ? null : _submit,

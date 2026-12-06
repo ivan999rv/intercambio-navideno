@@ -116,34 +116,11 @@ class FirestoreDependentsRepository implements DependentsRepository {
 
   @override
   Future<void> linkDependent(String uid, String id, String groupId) =>
-      _db.runTransaction((transaction) async {
-        final membership = await transaction.get(_member(groupId, uid));
-        if (!membership.exists) {
-          throw const WorkspaceFailure('Ya no eres integrante de este grupo.');
-        }
-        final dependent = await transaction.get(_dependents(uid).doc(id));
-        if (!dependent.exists || dependent['active'] != true) {
-          throw const WorkspaceFailure('Este perfil está desactivado.');
-        }
-        final reference = _link(groupId, uid, id);
-        final current = await transaction.get(reference);
-        final joinedAt = membership['joinedAt'];
-        if (current.exists && current['membershipJoinedAt'] == joinedAt) {
-          throw const WorkspaceFailure(
-            'El perfil ya está vinculado a este grupo.',
-          );
-        }
-        transaction.set(reference, {
-          'guardianUid': uid,
-          'dependentId': id,
-          'membershipJoinedAt': joinedAt,
-          'linkedAt': FieldValue.serverTimestamp(),
-        });
-        transaction.set(_publication(reference), {
-          'displayName': dependent['displayName'],
-          'linkedAt': FieldValue.serverTimestamp(),
-        });
-      });
+      Future.error(
+        const WorkspaceFailure(
+          'Abre Solicitudes de incorporación para vincular este perfil.',
+        ),
+      );
 
   @override
   Future<void> synchronizeDependent(String uid, String id) async {

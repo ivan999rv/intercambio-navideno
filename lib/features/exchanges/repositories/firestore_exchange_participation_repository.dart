@@ -42,6 +42,9 @@ class FirestoreExchangeParticipationRepository
       _group(groupId).collection('members').get(_server),
       _dependents.listGroupParticipants(groupId),
     ).wait;
+    final memberNames = {
+      for (final doc in members.docs) doc.id: doc['displayName'] as String,
+    };
     final people =
         [
           for (final doc in members.docs)
@@ -61,6 +64,7 @@ class FirestoreExchangeParticipationRepository
                 ownerUid: person.guardianUid,
                 displayName: person.displayName,
                 kind: ExchangeParticipantKind.linked,
+                guardianName: memberNames[person.guardianUid],
               ),
               sourceAt: Timestamp.fromDate(person.linkedAt),
             ),
@@ -186,13 +190,24 @@ class FirestoreExchangeParticipationRepository
     if (!registration.exists ||
         data == null ||
         data['registeredAt'] != registration['registeredAt']) {
-      return const GiftPreferences();
+      return GiftPreferences(
+        version: registration.exists
+            ? _preferenceVersion(registration['registeredAt'], null)
+            : null,
+      );
     }
-    return GiftPreferences(
-      likes: data['likes'] as String,
-      preferences: data['preferences'] as String,
-      ideas: data['ideas'] as String,
+    return GiftPreferences.fromMap(
+      data,
+      version: _preferenceVersion(registration['registeredAt'], data),
     );
+  }
+
+  String _preferenceVersion(
+    Timestamp registeredAt,
+    Map<String, dynamic>? data,
+  ) {
+    final updatedAt = data?['updatedAt'] as Timestamp?;
+    return '${registeredAt.seconds}:${registeredAt.nanoseconds}:${updatedAt?.seconds}:${updatedAt?.nanoseconds}';
   }
 
   @override
@@ -209,10 +224,23 @@ class FirestoreExchangeParticipationRepository
         'Esta persona ya no está registrada en el intercambio.',
       );
     }
-    tx.set(entry.collection('private').doc('preferences'), {
-      'likes': preferences.likes.trim(),
-      'preferences': preferences.preferences.trim(),
-      'ideas': preferences.ideas.trim(),
+    final reference = entry.collection('private').doc('preferences');
+    final previous = (await tx.get(reference)).data();
+    final registeredAt = registration['registeredAt'] as Timestamp;
+    final current = previous?['registeredAt'] == registeredAt ? previous : null;
+    if (_preferenceVersion(registeredAt, current) != preferences.version) {
+      throw const WorkspaceFailure(
+        'Las preferencias cambiaron. Vuelve a abrirlas antes de guardar.',
+      );
+    }
+    tx.set(reference, {
+      for (final field in GiftField.values)
+        if (preferences.value(field) case final String value)
+          field.name: current?[field.name] == value ? value : value.trim(),
+      'shared': [
+        for (final field in preferences.shared)
+          if (preferences.value(field) != null) field.name,
+      ],
       'registeredAt': registration['registeredAt'],
       'updatedAt': FieldValue.serverTimestamp(),
     });

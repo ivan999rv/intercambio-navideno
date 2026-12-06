@@ -12,34 +12,54 @@ import 'package:intercambio_navideno/features/exchanges/models/draw_restriction.
 import 'package:intercambio_navideno/features/exchanges/models/draw_result.dart';
 import 'package:intercambio_navideno/features/exchanges/repositories/draw_results_repository.dart';
 import 'package:intercambio_navideno/features/exchanges/screens/administrative_draw_page.dart';
+import 'package:intercambio_navideno/features/exchanges/screens/draw_progress_page.dart';
+import 'package:intercambio_navideno/features/exchanges/screens/gift_preferences_page.dart';
+import 'package:intercambio_navideno/features/exchanges/screens/personal_draw_page.dart';
 import 'package:intercambio_navideno/features/exchanges/models/exchange_budget.dart';
 import 'package:intercambio_navideno/features/exchanges/models/exchange_participation.dart';
 import 'package:intercambio_navideno/features/exchanges/models/gift_exchange.dart';
 import 'package:intercambio_navideno/features/exchanges/repositories/exchange_participation_repository.dart';
 import 'package:intercambio_navideno/features/groups/models/family_group.dart';
 import 'package:intercambio_navideno/features/groups/repositories/workspace_repository.dart';
+import 'package:intercambio_navideno/features/groups/screens/group_details_page.dart';
+import 'package:intercambio_navideno/features/home/widgets/dashboard_widgets.dart';
+import 'package:intercambio_navideno/features/inclusion/inclusion_repository.dart';
 import 'package:intercambio_navideno/features/invitations/models/group_invitation.dart';
 import 'package:intercambio_navideno/features/invitations/screens/join_group_page.dart';
 import 'package:intercambio_navideno/features/invitations/services/invitation_platform.dart';
 import 'package:intercambio_navideno/features/invitations/services/pending_invitation.dart';
+import 'package:intercambio_navideno/shared/widgets/toco_layout.dart';
 import 'package:intercambio_navideno/shared/widgets/workspace_widgets.dart';
+import 'package:intercambio_navideno/features/profiles/personal_profiles_repository.dart';
+import 'package:intercambio_navideno/features/profiles/personal_details.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/fake_auth_repository.dart';
 
 class _Workspace implements WorkspaceRepository {
-  _Workspace({this.dependents, this.role = GroupRole.owner, this.drawResults});
+  _Workspace({
+    this.dependents,
+    this.role = GroupRole.owner,
+    this.drawResults,
+    this.personalProfiles,
+    this.inclusion,
+  });
 
   @override
   final DependentsRepository? dependents;
   final GroupRole role;
   @override
   final DrawResultsRepository? drawResults;
+  @override
+  final PersonalProfilesRepository? personalProfiles;
+  @override
+  final InclusionRepository? inclusion;
 
   @override
   final _Participation participation = _Participation();
 
   final groups = <FamilyGroup>[];
+  final otherMembers = <GroupMember>[];
   final exchanges = <GiftExchange>[];
   final invites = <GroupInvitation>[];
   int created = 0;
@@ -61,6 +81,7 @@ class _Workspace implements WorkspaceRepository {
   Future<GroupDetails> groupDetails(String groupId, String uid) async =>
       GroupDetails(groups.firstWhere((group) => group.id == groupId), [
         GroupMember(uid, 'Ana Torres', role),
+        ...otherMembers,
       ], role);
 
   @override
@@ -220,6 +241,8 @@ class _DrawResults implements DrawResultsRepository {
   VoidCallback? onPublish;
   final reveals = <String?>[];
   final personalRequests = <String>[];
+  List<DrawGiver> visibleGifts = [(id: 'account_cuenta-1', name: 'Ana Torres')];
+  Completer<void>? personalReadGate;
 
   @override
   Future<void> finalize(String groupId, String exchangeId) async {
@@ -228,17 +251,31 @@ class _DrawResults implements DrawResultsRepository {
   }
 
   @override
+  Future<List<DrawGiver>> myGifts(String groupId, String exchangeId) async =>
+      visibleGifts;
+
+  @override
   Future<PersonalDrawResult> personalResult(
     String groupId,
     String exchangeId,
-    String giverId,
-  ) async {
+    String giverId, {
+    bool includeProfile = false,
+  }) async {
     personalRequests.add(giverId);
+    await personalReadGate?.future;
     return PersonalDrawResult(
       recipientName: 'Destino privado',
       deliveryDate: DateTime.utc(2027, 12, 24),
       budgetCents: 45000,
       notes: const GiftPreferences(likes: 'Libros de historia'),
+      profile: includeProfile
+          ? const PersonalDetails(
+              values: {
+                ProfileField.avatar: 'gift',
+                ProfileField.hobbies: 'Cocinar',
+              },
+            )
+          : null,
     );
   }
 
@@ -253,16 +290,14 @@ class _DrawResults implements DrawResultsRepository {
   Future<List<RevealedAssignment>> reveal(
     String groupId,
     String exchangeId, {
-    String? giverId,
+    required String giverId,
   }) async {
     if (!_authenticated) throw const WorkspaceFailure('Sesión antigua');
     _authenticated = false;
     reveals.add(giverId);
-    return [
-      (giverName: 'Ana Torres', recipientName: 'Elena García'),
-      if (giverId == null)
-        (giverName: 'Elena García', recipientName: 'Ana Torres'),
-    ];
+    return giverId == 'account_cuenta-1'
+        ? [(giverName: 'Ana Torres', recipientName: 'Elena García')]
+        : [(giverName: 'Elena García', recipientName: 'Ana Torres')];
   }
 
   @override
@@ -350,9 +385,30 @@ class _Participation implements ExchangeParticipationRepository {
   }
 }
 
+class _PersonalProfiles implements PersonalProfilesRepository {
+  final entries = <(String, String?), PersonalDetails>{};
+
+  @override
+  Future<PersonalDetails> load(String uid, {String? dependentId}) async =>
+      entries[(uid, dependentId)] ?? const PersonalDetails();
+
+  @override
+  Future<void> save(
+    String uid,
+    ProfileChanges changes, {
+    String? dependentId,
+  }) async {
+    entries[(uid, dependentId)] = (await load(
+      uid,
+      dependentId: dependentId,
+    )).apply(changes);
+  }
+}
+
 class _Dependents implements DependentsRepository {
   final profiles = <String, DependentProfile>{};
   final links = <String, Set<String>>{};
+  final additionalLinks = <LinkedParticipant>[];
   int readsToFail = 0;
   int creates = 0;
   Completer<void>? createGate;
@@ -422,6 +478,7 @@ class _Dependents implements DependentsRepository {
   @override
   Future<List<LinkedParticipant>> listGroupParticipants(String groupId) async =>
       [
+        ...additionalLinks,
         for (final profile in profiles.values)
           if (profile.active && links[profile.id]?.contains(groupId) == true)
             LinkedParticipant(
@@ -472,7 +529,7 @@ Future<void> _start(
   await tester.pumpAndSettle();
 }
 
-Future<void> _tap(WidgetTester tester, Finder finder) async {
+Future<void> _show(WidgetTester tester, Finder finder) async {
   if (finder.evaluate().isEmpty) {
     await tester.scrollUntilVisible(
       finder,
@@ -482,11 +539,530 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   }
   await tester.ensureVisible(finder);
   await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await _show(tester, finder);
   await tester.tap(finder);
   await tester.pumpAndSettle();
 }
 
+class _Inclusion implements InclusionRepository {
+  final changes = StreamController<void>.broadcast();
+  final receiptIds = <String>{};
+  final history = <InclusionRequest>[];
+  final events = <TocoNotification>[];
+  int pending = 0;
+  bool manager = false;
+  bool linked = false;
+
+  Stream<T> _watch<T>(T Function() value) async* {
+    yield value();
+    yield* changes.stream.map((_) => value());
+  }
+
+  @override
+  Stream<List<InclusionRequest>> watchMine(
+    String groupId,
+    String uid,
+    String dependentId,
+  ) => _watch(() => [...history]);
+
+  @override
+  Stream<List<InclusionRequest>> watchPending(String groupId) => _watch(
+    () => history
+        .where((item) => item.status == InclusionStatus.pending)
+        .toList(),
+  );
+
+  @override
+  Stream<InclusionRequest?> watchRequest(String groupId, String requestId) =>
+      _watch(() => history.where((item) => item.id == requestId).firstOrNull);
+
+  @override
+  Stream<bool> watchManager(String groupId, String uid) =>
+      _watch(() => manager);
+
+  @override
+  Stream<bool> watchLinked(String groupId, String uid, String dependentId) =>
+      _watch(() => linked);
+
+  @override
+  Stream<NotificationInbox> watchInbox(String uid) => _watch(
+    () => NotificationInbox([...events], {...receiptIds}, {'g1': pending}),
+  );
+
+  @override
+  Future<void> markRead(String uid, Iterable<String> eventIds) async {
+    receiptIds.addAll(eventIds);
+    changes.add(null);
+  }
+
+  @override
+  Future<InclusionStatus> act(
+    String groupId,
+    String subjectId,
+    InclusionAction action, {
+    String? reason,
+  }) async {
+    final status = switch (action) {
+      InclusionAction.submit ||
+      InclusionAction.remind => InclusionStatus.pending,
+      InclusionAction.cancel => InclusionStatus.canceled,
+      InclusionAction.approve => InclusionStatus.accepted,
+      InclusionAction.reject => InclusionStatus.rejected,
+    };
+    linked = status == InclusionStatus.accepted;
+    history.insert(
+      0,
+      InclusionRequest(
+        id: 'solicitud',
+        groupName: 'Familia',
+        requesterName: 'Ana Ruiz',
+        dependentName: 'Camila Ruiz',
+        status: status,
+        requestedAt: DateTime.now(),
+        reminderCount: 0,
+        reason: reason,
+      ),
+    );
+    changes.add(null);
+    return status;
+  }
+}
+
 void main() {
+  testWidgets(
+    'la animación espera al servidor y permite reintentar un fallo de red',
+    (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final replies = [Completer<void>(), Completer<void>()];
+      var attempts = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DrawProgressPage(
+            exchangeName: 'Intercambio de prueba',
+            publish: () => replies[attempts++].future,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Mezclando los papelitos'), findsOneWidget);
+      expect(find.text('¡El sorteo está listo!'), findsNothing);
+      replies[0].completeError(
+        const WorkspaceFailure('Conexión interrumpida.'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Conexión interrumpida.'), findsOneWidget);
+      await tester.tap(find.text('Reintentar sorteo'));
+      await tester.pump(const Duration(seconds: 6));
+      expect(
+        find.textContaining('El servidor sigue trabajando'),
+        findsOneWidget,
+      );
+      expect(find.text('¡El sorteo está listo!'), findsNothing);
+      expect(attempts, 2);
+      replies[1].complete();
+      await tester.pumpAndSettle();
+      expect(find.text('¡El sorteo está listo!'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'un resultado que llega mientras el regalo está oculto se descarta',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 790);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final repository = _DrawResults()..personalReadGate = Completer<void>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PersonalDrawPage(
+            repository: repository,
+            groupId: 'g1',
+            exchangeId: 'regalos',
+            giver: (id: 'linked_persona-2', name: 'Elena García'),
+          ),
+        ),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'Abrir mi regalo');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(repository.personalRequests, isEmpty);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'Abrir papelito');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(repository.personalRequests, ['linked_persona-2']);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      repository.personalReadGate!.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Destino privado'), findsNothing);
+      expect(find.text('Abrir mi regalo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Inicio comparte columnas entre acciones y secciones en anchos intermedios',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(768, 1600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final repo = _Workspace()
+        ..groups.add(
+          const FamilyGroup(
+            'g1',
+            'Familia de varias generaciones',
+            'Organizamos aquí las celebraciones de la familia.',
+          ),
+        )
+        ..exchanges.add(
+          GiftExchange(
+            id: 'regalos',
+            name: 'Intercambio familiar de fin de año',
+            description: '',
+            status: ExchangeStatus.open,
+            date: GiftExchange.calendarDay(DateTime.now())
+                .add(const Duration(days: 3)),
+          ),
+        );
+      await _start(tester, repo);
+      final create = find.widgetWithText(WorkspaceCard, 'Crear grupo');
+      final join = find.widgetWithText(WorkspaceCard, 'Unirme a un grupo');
+      final group = find.byType(HomeGroupCard);
+      final exchange = find.byType(HomeExchangeCard);
+      for (final width in [768.0, 900.0, 1024.0, 1440.0]) {
+        tester.view.physicalSize = Size(width, 1600);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(create).left, tester.getRect(group).left);
+        expect(tester.getRect(join).left, tester.getRect(exchange).left);
+        expect(tester.getRect(group).width, tester.getRect(exchange).width);
+        expect(
+          tester.getRect(group).top,
+          tester.getRect(exchange).top,
+          reason: 'Primeras tarjetas a $width px',
+        );
+        expect(
+          tester.getTopLeft(find.text('Mis grupos')).dy,
+          tester.getTopLeft(find.text('Próximos intercambios')).dy,
+        );
+      }
+      tester.view.physicalSize = const Size(430, 1600);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(group).left, tester.getRect(exchange).left);
+      expect(tester.getRect(group).width, tester.getRect(exchange).width);
+      expect(
+        tester.getRect(group).bottom,
+        lessThan(tester.getRect(exchange).top),
+      );
+      tester.view.physicalSize = const Size(320, 2500);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      await tester.pumpAndSettle();
+      expect(tester.getRect(group).width, tester.getRect(exchange).width);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'el grupo une integrantes y vínculos vigentes y conserva las acciones autorizadas',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final dep = _Dependents();
+      for (final id in ['vínculo', 'duplicado']) {
+        dep.additionalLinks.add(
+          LinkedParticipant(
+            id: id,
+            dependentId: 'perfil',
+            guardianUid: 'tutora',
+            displayName: 'Gael Hernández',
+            linkedAt: DateTime(2026, 12, 2),
+          ),
+        );
+      }
+      dep.additionalLinks.add(
+        LinkedParticipant(
+          id: 'externo',
+          dependentId: 'perfil',
+          guardianUid: 'externo',
+          displayName: 'Persona sin membresía',
+          linkedAt: DateTime(2026, 12, 2),
+        ),
+      );
+      final inclusion = _Inclusion()..manager = true;
+      addTearDown(inclusion.changes.close);
+      await inclusion.act('g1', 'perfil', InclusionAction.submit);
+      final repo = _Workspace(inclusion: inclusion, dependents: dep)
+        ..groups.add(
+          const FamilyGroup('g1', 'Familia', 'Organización de fin de año'),
+        )
+        ..otherMembers.addAll([
+          const GroupMember(
+            'tutora',
+            'Camila Alejandra Ruiz Hernández',
+            GroupRole.member,
+          ),
+          const GroupMember(
+            'tutora',
+            'Camila Alejandra Ruiz Hernández',
+            GroupRole.member,
+          ),
+        ]);
+      await _start(tester, repo);
+      await _tap(tester, find.text('Familia'));
+      expect(find.text('3 personas activas'), findsOneWidget);
+      expect(find.text('Solicitudes pendientes (1)'), findsOneWidget);
+      expect(find.text('Integrantes'), findsOneWidget);
+      expect(find.text('Gael Hernández'), findsOneWidget);
+      expect(
+        find.text('Persona a cargo de Camila Alejandra Ruiz Hernández'),
+        findsOneWidget,
+      );
+      expect(find.text('Persona sin membresía'), findsNothing);
+      expect(
+        find.byTooltip('Cambiar rol de Camila Alejandra Ruiz Hernández'),
+        findsOneWidget,
+      );
+      expect(find.text('Personas vinculadas al grupo'), findsNothing);
+      await _show(tester, find.text('Crear intercambio'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('un integrante ve solo sus acciones a 320 px y texto al 200 %', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 850);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final inclusion = _Inclusion();
+    addTearDown(inclusion.changes.close);
+    final repo =
+        _Workspace(
+            inclusion: inclusion,
+            dependents: _Dependents(),
+            role: GroupRole.member,
+          )
+          ..groups.add(
+            const FamilyGroup(
+              'g1',
+              'Familia de varios hogares y generaciones',
+              'Aquí organizamos el encuentro anual y las entregas de regalos de la familia.',
+            ),
+          );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsPage(
+          repository: repo,
+          groupId: 'g1',
+          user: verifiedUser,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _show(tester, find.text('Vincular persona'));
+    expect(find.text('Invitar integrantes'), findsNothing);
+    expect(find.text('Editar grupo'), findsNothing);
+    expect(find.textContaining('Solicitudes pendientes'), findsNothing);
+    await _show(tester, find.text('Aún no hay intercambios'));
+    expect(find.text('Crear intercambio'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'la campana actualiza lecturas sin resolver solicitudes a 320 px y 200 %',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 850);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final inbox = _Inclusion()..pending = 3;
+      addTearDown(inbox.changes.close);
+      for (final (id, type) in [
+        ('evento1', NotificationType.requested),
+        ('evento2', NotificationType.reminded),
+      ]) {
+        inbox.events.add(
+          TocoNotification(
+            id: id,
+            type: type,
+            groupId: 'g1',
+            groupName: 'Familia',
+            requestId: 'solicitud',
+            dependentName: 'Camila Ruiz',
+            requesterName: 'Ana Ruiz',
+            createdAt: DateTime(2026, 12, 4),
+            administrative: true,
+          ),
+        );
+      }
+      final repository = _Workspace(inclusion: inbox);
+      await _start(tester, repository);
+      await _tap(tester, find.byTooltip('Notificaciones sin leer: 2'));
+      expect(find.text('Solicitudes pendientes (3)'), findsOneWidget);
+      await _tap(tester, find.text('Marcar todas como leídas'));
+      expect(inbox.receiptIds, {'evento1', 'evento2'});
+      await tester.drag(find.byType(ListView).last, const Offset(0, 550));
+      await tester.pumpAndSettle();
+      expect(find.text('Sin leer (0)'), findsOneWidget);
+      expect(find.text('Solicitudes pendientes (3)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _tap(tester, find.byType(BackButton));
+      expect(find.byTooltip('Notificaciones'), findsOneWidget);
+      await _tap(tester, find.text('Intercambios'));
+      await _tap(tester, find.text('Inicio'));
+      expect(find.byTooltip('Notificaciones'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'la vinculación desde el grupo solicita autorización y actualiza el vínculo al recibirla',
+    (tester) async {
+      final inclusion = _Inclusion();
+      addTearDown(inclusion.changes.close);
+      final dependents = _Dependents()
+        ..profiles['perfil'] = const DependentProfile(
+          id: 'perfil',
+          displayName: 'Camila Ruiz',
+          active: true,
+        );
+      final repository = _Workspace(
+        dependents: dependents,
+        role: GroupRole.member,
+        inclusion: inclusion,
+      )..groups.add(const FamilyGroup('g1', 'Familia', ''));
+      await _start(tester, repository);
+      await _tap(tester, find.text('Familia'));
+      await _tap(tester, find.text('Vincular persona'));
+      await _tap(tester, find.text('Vincular persona'));
+      await _tap(tester, find.text('Solicitar incorporación'));
+      expect(inclusion.history.single.status, InclusionStatus.pending);
+      expect(find.textContaining('Próximo recordatorio'), findsOneWidget);
+      final reminder = tester.widget<OutlinedButton>(
+        find.widgetWithText(OutlinedButton, 'Reenviar recordatorio'),
+      );
+      expect(reminder.onPressed, isNull);
+      await inclusion.act('g1', 'solicitud', InclusionAction.approve);
+      await tester.pumpAndSettle();
+      expect(find.text('Incorporación autorizada'), findsOneWidget);
+      expect(find.text('Solicitar incorporación'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'el formulario de intercambio permite editar con teclado a 320 px y 200 %',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 760);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final repository = _Workspace()
+        ..groups.add(const FamilyGroup('g1', 'Familia', ''));
+      await _start(tester, repository);
+      await _tap(tester, find.text('Familia'));
+      await _tap(tester, find.text('Crear intercambio'));
+      final name = find.byType(TextFormField).first;
+      await _tap(tester, name);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+      await tester.pumpAndSettle();
+      await tester.enterText(name, 'Regalos familiares');
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('Elegir fecha'));
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'perfil personal y perfil a cargo guardan preferencias independientes',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 780);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final profiles = _PersonalProfiles();
+      final dependents = _Dependents()
+        ..profiles['tutora'] = const DependentProfile(
+          id: 'tutora',
+          displayName: 'Luz',
+          age: 9,
+          active: true,
+        );
+      await _start(
+        tester,
+        _Workspace(dependents: dependents, personalProfiles: profiles),
+      );
+      await _tap(tester, find.text('Perfil'));
+      await _tap(tester, find.text('Sobre mí'));
+      await _tap(tester, find.text('Regalo'));
+      final age = find.byKey(const ValueKey(ProfileField.age));
+      await tester.ensureVisible(age);
+      await tester.enterText(age, '121');
+      await _tap(tester, find.text('Guardar cambios'));
+      expect(
+        find.text('Escribe una edad entera entre 0 y 120.'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(age);
+      await tester.enterText(age, '42');
+      await _tap(tester, find.text('Compartir edad'));
+      await _tap(tester, find.text('Guardar cambios'));
+      final own = await profiles.load(verifiedUser.uid);
+      expect(own.avatar, ProfileAvatar.gift);
+      expect(own.values[ProfileField.age], 42);
+      expect(own.shared, {ProfileField.age});
+
+      await _tap(tester, find.text('Inicio'));
+      await _tap(tester, find.byTooltip('Menú principal'));
+      await _tap(tester, find.text('Personas a mi cargo'));
+      await _tap(tester, find.text('Luz'));
+      await _tap(tester, find.text('Lista de regalos'));
+      final wishes = find.byKey(const ValueKey(ProfileField.wishlist));
+      await tester.ensureVisible(wishes);
+      await tester.enterText(wishes, 'Rompecabezas');
+      await _tap(tester, find.text('Guardar cambios'));
+      final managed = await profiles.load(
+        verifiedUser.uid,
+        dependentId: 'tutora',
+      );
+      expect(managed.text(ProfileField.wishlist), 'Rompecabezas');
+      expect(managed.shared, isEmpty);
+      expect(own.text(ProfileField.wishlist), isEmpty);
+    },
+  );
   test('valida el nombre y conserva la edad como un entero opcional', () {
     expect(DependentProfile.validateName('   '), isNotNull);
     expect(DependentProfile.validateName('Ana\nMaría'), isNotNull);
@@ -546,6 +1122,11 @@ void main() {
     await _start(tester, repository);
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.text('Tu primera sorpresa te espera'), findsOneWidget);
+    expect(find.text('Las sorpresas están por llegar.'), findsOneWidget);
+    expect(
+      find.text('Aquí aparecerán tus próximos intercambios.'),
+      findsOneWidget,
+    );
     await _tap(tester, find.text('Crear grupo'));
     await tester.enterText(
       find.byType(TextFormField).first,
@@ -553,7 +1134,14 @@ void main() {
     );
     await _tap(tester, find.widgetWithText(FilledButton, 'Crear grupo'));
     expect(repository.created, 1);
-    expect(find.text('Integrantes (1)'), findsOneWidget);
+    expect(
+      tester
+          .widget<TocoSectionTitle>(
+            find.widgetWithText(TocoSectionTitle, 'Integrantes'),
+          )
+          .count,
+      1,
+    );
     expect(find.text('Propietario'), findsOneWidget);
     await _tap(tester, find.text('Editar grupo'));
     await tester.enterText(
@@ -618,6 +1206,7 @@ void main() {
       expect(repository.redeemedBy, verifiedUser.uid);
       expect(repository.invitationChecks, 2);
       expect(store.entry, isNull);
+      await _show(tester, find.text('Familia de invitación'));
       expect(find.text('Familia de invitación'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await _start(tester, repository, store: store);
@@ -644,6 +1233,7 @@ void main() {
     expect(store.entry, isNull);
     expect(repository.redeemed, isNull);
     expect(find.byType(JoinGroupPage), findsNothing);
+    await _show(tester, find.text('Mis grupos'));
     expect(find.text('Mis grupos'), findsOneWidget);
   });
 
@@ -779,6 +1369,7 @@ void main() {
     expect(store.entry, isNull);
     expect(repository.invitationChecks, 0);
     await _tap(tester, find.text('Cancelar invitación'));
+    await _show(tester, find.text('Mis grupos'));
     expect(find.text('Mis grupos'), findsOneWidget);
   });
 
@@ -918,15 +1509,15 @@ void main() {
       expect(find.text('Tú'), findsOneWidget);
       await _tap(tester, find.text('Seleccionar a todos'));
       expect(find.text('Participantes seleccionados (3)'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Iván');
+      await tester.pumpAndSettle();
+      expect(find.byType(CheckboxListTile), findsOneWidget);
       await _tap(tester, find.text('Iván Ramos'));
       expect(find.text('Participantes seleccionados (2)'), findsOneWidget);
       await _tap(tester, find.text('Guardar selección'));
       expect(repository.participation.entries['regalos'], {self.id, linked.id});
       expect(find.text('Participantes registrados (2)'), findsOneWidget);
-      final linkedCard = find.ancestor(
-        of: find.text('Elena García'),
-        matching: find.byType(WorkspaceCard),
-      );
+      final linkedCard = find.byKey(ValueKey(linked.id));
       await _tap(
         tester,
         find.descendant(
@@ -938,7 +1529,10 @@ void main() {
         find.byType(TextField).first,
         'Le gustan los libros.',
       );
-      await tester.enterText(find.byType(TextField).last, 'Una novela.');
+      final ideas = find.byKey(const ValueKey(GiftField.ideas));
+      await tester.ensureVisible(ideas);
+      await tester.enterText(ideas, 'Una novela.');
+      await tester.pumpAndSettle();
       await _tap(tester, find.text('Guardar preferencias'));
       expect(
         repository.participation.privateNotes[('regalos', linked.id)]?.ideas,
@@ -1001,11 +1595,9 @@ void main() {
       await _start(tester, repository);
       await _tap(
         tester,
-        find.ancestor(
-          of: find.text('Familia A'),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is WorkspaceCard && widget.onTap != null,
-          ),
+        find.descendant(
+          of: find.byType(HomeGroupCard),
+          matching: find.text('Familia A'),
         ),
       );
       expect(find.text('Crear intercambio'), findsNothing);
@@ -1026,6 +1618,41 @@ void main() {
       );
     },
   );
+
+  testWidgets('revoca un gusto sorteado sin cambiar el texto guardado', (
+    tester,
+  ) async {
+    const person = ExchangeParticipant(
+      sourceId: 'cuenta-1',
+      ownerUid: 'cuenta-1',
+      displayName: 'Ana Torres',
+      kind: ExchangeParticipantKind.account,
+    );
+    const original = '  Jardinería  ';
+    final repository = _Participation()
+      ..privateNotes[('regalos', person.id)] = const GiftPreferences(
+        likes: original,
+        shared: {GiftField.likes},
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GiftPreferencesPage(
+          repository: repository,
+          groupId: 'grupo',
+          exchangeId: 'regalos',
+          person: person,
+          editable: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
+    await _tap(tester, find.text('Compartir gustos'));
+    await _tap(tester, find.text('Guardar preferencias'));
+    final saved = repository.privateNotes[('regalos', person.id)]!;
+    expect(saved.likes, original);
+    expect(saved.shared, isEmpty);
+  });
 
   testWidgets(
     'el administrador guarda restricciones y simula sin publicar resultados',
@@ -1074,6 +1701,7 @@ void main() {
         (giverId: member.id, recipientId: linked.id),
         (giverId: linked.id, recipientId: member.id),
       });
+      await _show(tester, find.text('No pueden regalarse entre sí'));
 
       await _tap(tester, find.text('Realizar sorteo'));
       expect(find.text('Participantes elegibles: 2'), findsOneWidget);
@@ -1142,17 +1770,34 @@ void main() {
     expect(find.text('Participantes elegibles: 2'), findsOneWidget);
     await _tap(tester, find.text('Confirmar sorteo'));
     expect(service.publications, 1);
+    expect(find.text('¡El sorteo está listo!'), findsOneWidget);
+    await _tap(tester, find.text('Volver al intercambio'));
     expect(service.personalRequests, isEmpty);
     expect(find.text('Destino privado'), findsNothing);
     expect(find.text('Realizar sorteo'), findsNothing);
-    expect(find.text('¿Quién te Tocó?'), findsOneWidget);
-    await _tap(tester, find.text('¿Quién te Tocó?'));
+    expect(find.text('Revelación administrativa'), findsNothing);
+    expect(find.text('Abrir mi regalo'), findsOneWidget);
+    await _tap(tester, find.text('Abrir mi regalo'));
     expect(find.text('Destino privado'), findsNothing);
-    await _tap(tester, find.text('Abrir regalo'));
+    expect(service.personalRequests, isEmpty);
+    await _tap(tester, find.text('Abrir papelito'));
     expect(service.personalRequests, ['account_cuenta-1']);
     expect(find.text('Destino privado'), findsOneWidget);
-    expect(find.text('Libros de historia'), findsOneWidget);
+    expect(find.text('Libros de historia'), findsNothing);
     expect(find.text(ExchangeBudget.label(45000)), findsOneWidget);
+    await _tap(tester, find.text('Ver sus gustos'));
+    expect(find.text('Libros de historia'), findsOneWidget);
+    expect(find.text('Cocinar'), findsOneWidget);
+    await _tap(tester, find.text('Ocultar resultado'));
+    expect(find.text('Destino privado'), findsNothing);
+    await _tap(tester, find.text('Abrir mi regalo'));
+    await _tap(tester, find.text('Abrir papelito'));
+    expect(service.publications, 1);
+    expect(find.text('Destino privado'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text('Destino privado'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
 
   testWidgets(
@@ -1193,13 +1838,14 @@ void main() {
       await _tap(tester, find.text('Ocultar resultados'));
       expect(find.text('Ana Torres regala a Elena García'), findsNothing);
 
-      await _tap(tester, find.text('Revelar todas las asignaciones'));
+      expect(find.text('Revelar todas las asignaciones'), findsNothing);
+      await _tap(tester, find.byTooltip('Revelar resultado de Elena García'));
       await _tap(tester, find.text('Continuar'));
       expect(service.reveals, ['account_cuenta-1']);
       await tester.enterText(find.byType(TextField), 'clave ficticia');
       await _tap(tester, find.text('Confirmar contraseña'));
-      expect(service.reveals, ['account_cuenta-1', null]);
-      expect(find.text('Ana Torres regala a Elena García'), findsOneWidget);
+      expect(service.reveals, ['account_cuenta-1', 'linked_persona-2']);
+      expect(find.text('Ana Torres regala a Elena García'), findsNothing);
       expect(find.text('Elena García regala a Ana Torres'), findsOneWidget);
     },
   );
@@ -1208,17 +1854,107 @@ void main() {
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(300, 530);
+    tester.view.physicalSize = const Size(320, 530);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await _start(tester, _Workspace());
-    expect(find.byType(NavigationBar), findsOneWidget);
+    const longName = 'María de los Ángeles Guadalupe Fernández de la Vega';
+    await _start(
+      tester,
+      _Workspace(),
+      auth: FakeAuthRepository(
+        initialUser: const AuthUser(
+          uid: 'cuenta-1',
+          email: 'ana@example.test',
+          emailVerified: true,
+          displayName: longName,
+        ),
+      ),
+    );
+    expect(
+      tester
+          .widget<NavigationBar>(find.byType(NavigationBar))
+          .animationDuration,
+      Duration.zero,
+    );
+    expect(find.text('¡Hola, $longName!'), findsOneWidget);
+    final navigation = find.byType(NavigationBar);
+    for (final label in ['Inicio', 'Intercambios', 'Perfil']) {
+      final destination = find.descendant(
+        of: navigation,
+        matching: find.text(label),
+      );
+      expect(destination.hitTestable(), findsOneWidget);
+    }
     expect(tester.takeException(), isNull);
     await _tap(tester, find.text('Crear grupo'));
     expect(find.text('Nombre del grupo'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await _tap(tester, find.byType(BackButton));
+    await _tap(tester, find.text('Unirme a un grupo'));
+    expect(find.byType(JoinGroupPage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Inicio muestra datos reales, actualiza y abre el intercambio', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 950);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final today = GiftExchange.calendarDay(DateTime.now());
+    final date = today.add(const Duration(days: 6));
+    final repository = _Workspace(role: GroupRole.admin)
+      ..groups.add(
+        const FamilyGroup('familia', 'Familia A', 'Intercambios en casa'),
+      )
+      ..exchanges.addAll([
+        GiftExchange(
+          id: 'vigente',
+          name: 'Regalos de invierno',
+          description: '',
+          date: date,
+          status: ExchangeStatus.open,
+          budgetCents: 48000,
+        ),
+        GiftExchange(
+          id: 'borrador',
+          name: 'Intercambio borrador',
+          description: '',
+          date: date,
+          status: ExchangeStatus.draft,
+        ),
+      ]);
+    await _start(tester, repository);
+    final group = find.byType(HomeGroupCard);
+    final exchange = find.byType(HomeExchangeCard);
+    expect(
+      find.descendant(of: group, matching: find.text('Administrador')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: group, matching: find.text('Intercambios en casa')),
+      findsOneWidget,
+    );
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Intercambio borrador'), findsNothing);
+    expect(find.text('Faltan 6 días'), findsOneWidget);
+    expect(find.text('Inscripciones abiertas'), findsOneWidget);
+    expect(find.text(ExchangeBudget.label(48000)), findsOneWidget);
+    final locales = MaterialLocalizations.of(tester.element(exchange));
+    final todayLabel = locales.formatFullDate(today);
+    expect(
+      find.text(todayLabel[0].toUpperCase() + todayLabel.substring(1)),
+      findsOneWidget,
+    );
+    expect(find.text(locales.formatFullDate(date)), findsOneWidget);
+    final previousLoads = repository.groupLists;
+    await _tap(tester, find.byTooltip('Actualizar grupos e intercambios'));
+    expect(repository.groupLists, previousLoads + 1);
+    await _tap(tester, find.text('Regalos de invierno'));
+    expect(find.text('Participantes registrados (0)'), findsOneWidget);
   });
 
   testWidgets('el menú principal flota, se cierra y navega sin mover Inicio', (
@@ -1255,8 +1991,15 @@ void main() {
     await _tap(tester, menu);
     await _tap(tester, find.text('Personas a mi cargo'));
     expect(find.byType(BackButton), findsOneWidget);
-    expect(find.text('Que nadie se quede fuera'), findsOneWidget);
-    expect(find.text('Personas registradas (0)'), findsOneWidget);
+    expect(find.text('Perfiles que administras'), findsOneWidget);
+    expect(
+      tester
+          .widget<TocoSectionTitle>(
+            find.widgetWithText(TocoSectionTitle, 'Personas registradas'),
+          )
+          .count,
+      0,
+    );
     expect(find.text('Aún no has registrado personas.'), findsOneWidget);
     await _tap(tester, find.byType(BackButton));
     expect(tester.getRect(groups), groupsBefore);
@@ -1291,12 +2034,7 @@ void main() {
     await _tap(tester, find.text('Personas a mi cargo'));
     await _tap(tester, find.text('Agregar persona'));
     expect(find.text('Que nadie se quede fuera'), findsOneWidget);
-    expect(
-      find.text(
-        'Tú administras este perfil. Solo tú puedes consultar su edad.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.textContaining('La edad es privada.'), findsOneWidget);
     await _tap(tester, find.text('Registrar persona'));
     expect(find.text('Escribe el nombre.'), findsOneWidget);
     expect(dependents.creates, 0);
@@ -1307,11 +2045,19 @@ void main() {
     await tester.enterText(find.byType(TextFormField).last, '');
     await _tap(tester, find.text('Registrar persona'));
     expect(dependents.profiles.values.single.age, isNull);
-    expect(find.text('Personas registradas (1)'), findsOneWidget);
+    expect(
+      tester
+          .widget<TocoSectionTitle>(
+            find.widgetWithText(TocoSectionTitle, 'Personas registradas'),
+          )
+          .count,
+      1,
+    );
     expect(find.text('Perfil activo'), findsOneWidget);
     expect(find.text('Editar perfil'), findsNothing);
-    await _tap(tester, find.byTooltip('Acciones de Luz'));
-    await _tap(tester, find.text('Editar perfil'));
+    final edit = find.widgetWithIcon(IconButton, Icons.edit_outlined);
+    expect(tester.widget<IconButton>(edit).tooltip, 'Editar perfil de Luz');
+    await _tap(tester, edit);
     await tester.enterText(find.byType(TextFormField).first, 'Luz María');
     await tester.enterText(find.byType(TextFormField).last, '68');
     await _tap(tester, find.text('Guardar perfil'));
@@ -1327,7 +2073,7 @@ void main() {
     await _tap(tester, find.byType(BackButton));
     await _tap(tester, find.byType(BackButton));
     await _tap(tester, find.text('Familia A'));
-    expect(find.text('Personas vinculadas al grupo'), findsOneWidget);
+    expect(find.text('Integrantes'), findsOneWidget);
     expect(find.text('Luz María'), findsOneWidget);
     expect(find.text('68 años'), findsNothing);
     await _tap(tester, find.byType(BackButton));
@@ -1341,14 +2087,11 @@ void main() {
     await _tap(tester, find.text('Desactivar perfil'));
     await _tap(tester, find.text('Desactivar'));
     expect(find.text('Perfil desactivado'), findsOneWidget);
-    await _tap(tester, find.byTooltip('Acciones de Luz María'));
+    expect(find.byTooltip('Acciones de Luz María'), findsNothing);
     expect(find.text('Editar perfil'), findsNothing);
     await _tap(tester, find.byType(BackButton));
     await _tap(tester, find.text('Familia A'));
-    expect(
-      find.text('Este grupo todavía no tiene personas vinculadas disponibles.'),
-      findsOneWidget,
-    );
+    expect(find.text('1 persona activa'), findsOneWidget);
     expect(find.text('Luz María'), findsNothing);
   });
 
@@ -1403,16 +2146,30 @@ void main() {
       await tester.pumpAndSettle();
       final actions = find.byTooltip('Acciones de Luz María de la Esperanza');
       await _tap(tester, actions);
-      final edit = find.text('Editar perfil');
-      expect(edit, findsOneWidget);
-      expect(tester.getRect(edit).left, greaterThanOrEqualTo(0));
-      expect(tester.getRect(edit).right, lessThanOrEqualTo(320));
-      final menuRect = tester.getRect(find.text('Editar perfil'));
+      expect(find.text('Editar perfil'), findsNothing);
+      final menuRect = tester.getRect(find.text('Desactivar perfil'));
       expect(menuRect.left, greaterThanOrEqualTo(0));
       expect(menuRect.right, lessThanOrEqualTo(320));
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(find.text('Editar perfil'), findsNothing);
+      final edit = find.widgetWithIcon(IconButton, Icons.edit_outlined);
+      await _show(tester, edit);
+      expect(
+        tester.widget<IconButton>(edit).tooltip,
+        'Editar perfil de Luz María de la Esperanza',
+      );
+      expect(tester.getRect(edit).left, greaterThanOrEqualTo(0));
+      expect(tester.getRect(edit).right, lessThanOrEqualTo(320));
+      expect(tester.getSize(edit).width, greaterThanOrEqualTo(48));
+      final pencil = find.descendant(
+        of: edit,
+        matching: find.byIcon(Icons.edit_outlined),
+      );
+      Focus.of(tester.element(pencil)).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('Editar perfil'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

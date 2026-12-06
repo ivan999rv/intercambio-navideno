@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../features/auth/controllers/auth_controller.dart';
@@ -35,6 +36,18 @@ class TocoApp extends StatelessWidget {
       supportedLocales: const [Locale('es', 'MX')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: TocoTheme.light,
+      builder: kIsWeb && const bool.fromEnvironment('TOCO_USE_EMULATORS')
+          ? (context, child) => ColoredBox(
+              color: TocoPalette.white,
+              child: Padding(
+                // Leave room for the Firebase Auth SDK warning below the app.
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.sizeOf(context).width < 360 ? 56 : 40,
+                ),
+                child: child,
+              ),
+            )
+          : null,
       home: AppHome(
         initialize: initialize,
         createSession: createSession,

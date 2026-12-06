@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
+import '../../../shared/widgets/toco_feedback.dart';
+import '../../../shared/widgets/toco_layout.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../models/exchange_budget.dart';
 import '../models/gift_exchange.dart';
@@ -20,55 +23,103 @@ class ExchangeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final date = MaterialLocalizations.of(context)
         .formatFullDate(exchange.date);
     return WorkspaceCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(exchange.name, style: theme.textTheme.titleLarge),
-          if (groupName case final name?) Text(name),
-          const SizedBox(height: 8),
-          Text(date),
-          Text(ExchangeBudget.label(exchange.budgetCents)),
+          TocoItemHeading(
+            leading: const TocoIconBadge(icon: Icons.card_giftcard_outlined),
+            title: exchange.name,
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (groupName case final name?) Text(name),
+                const SizedBox(height: TocoSpace.xs),
+                ExchangeStatusBadge(exchange.status),
+              ],
+            ),
+          ),
+          const SizedBox(height: TocoSpace.sm),
+          ExchangeFact(Icons.calendar_today_outlined, date),
+          ExchangeFact(
+            Icons.payments_outlined,
+            ExchangeBudget.label(exchange.budgetCents),
+          ),
           if (exchange.description.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(exchange.description),
+              child: Text(
+                exchange.description,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          const SizedBox(height: 12),
-          Text(
-            exchange.status.label,
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: theme.colorScheme.secondary,
-            ),
-          ),
-          if (onOpen != null || onAdvance != null)
-            Wrap(
-              spacing: 8,
+          if (onOpen != null || onAdvance != null) ...[
+            const SizedBox(height: TocoSpace.sm),
+            const Divider(height: 1),
+            const SizedBox(height: TocoSpace.sm),
+            TocoActionGrid(
+              minColumnWidth: 150,
               children: [
                 if (onOpen != null)
-                  TextButton(
+                  TocoActionButton(
+                    icon: Icons.arrow_forward,
+                    label: 'Ver detalle',
                     onPressed: onOpen,
-                    child: const Text('Ver detalle'),
                   ),
                 if (onAdvance != null)
-                  TextButton(
+                  TocoActionButton(
+                    icon: exchange.status == ExchangeStatus.draft
+                        ? Icons.how_to_reg_outlined
+                        : Icons.lock_outline,
                     onPressed: onAdvance,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    child: Text(
-                      exchange.status == ExchangeStatus.draft
-                          ? 'Abrir inscripciones'
-                          : 'Cerrar inscripciones',
-                    ),
+                    label: exchange.status == ExchangeStatus.draft
+                        ? 'Abrir inscripciones'
+                        : 'Cerrar inscripciones',
                   ),
               ],
             ),
+          ],
         ],
       ),
     );
   }
+}
+
+class ExchangeStatusBadge extends StatelessWidget {
+  const ExchangeStatusBadge(this.status, {super.key});
+  final ExchangeStatus status;
+
+  @override
+  Widget build(BuildContext context) => switch (status) {
+    ExchangeStatus.drawn || ExchangeStatus.finished => TocoStatusBadge(
+      status.label,
+      color: TocoPalette.success,
+      background: TocoPalette.successSoft,
+    ),
+    _ => TocoStatusBadge(status.label),
+  };
+}
+
+class ExchangeFact extends StatelessWidget {
+  const ExchangeFact(this.icon, this.label, {super.key});
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: TocoSpace.xs),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ExcludeSemantics(
+          child: Icon(icon, size: 20, color: TocoPalette.cherry),
+        ),
+        const SizedBox(width: TocoSpace.sm),
+        Expanded(child: Text(label)),
+      ],
+    ),
+  );
 }

@@ -32,26 +32,24 @@ export function validId(value: unknown, max: number): value is string {
     value !== "." && value !== ".." && !/[\/\u0000-\u001f\u007f]/.test(value);
 }
 
-export function drawRequest(value: unknown, extra: "none" | "giver" | "admin") {
+export function drawRequest(value: unknown, extra: "none" | "giver") {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new HttpsError("invalid-argument", "Solicitud inválida.");
   }
   const data = value as Record<string, unknown>;
   const permitted = ["groupId", "exchangeId"];
-  if (extra !== "none") permitted.push("giverId");
-  if (extra === "admin") permitted.push("scope");
+  if (extra === "giver") permitted.push("giverId", "includeProfile");
   if (Object.keys(data).some((key) => !permitted.includes(key)) ||
       typeof data.groupId !== "string" || !/^[A-Za-z0-9]{20}$/.test(data.groupId) ||
       !validId(data.exchangeId, 80) ||
       (extra === "giver" && !validId(data.giverId, 157)) ||
-      (extra === "admin" &&
-        !((data.scope === "individual" && validId(data.giverId, 157)) ||
-          (data.scope === "all" && !("giverId" in data))))) {
+      ("includeProfile" in data && typeof data.includeProfile !== "boolean")) {
     throw new HttpsError("invalid-argument", "Solicitud de sorteo inválida.");
   }
   return {
     groupId: data.groupId,
     exchangeId: data.exchangeId,
     giverId: validId(data.giverId, 157) ? data.giverId : undefined,
+    includeProfile: data.includeProfile === true,
   };
 }

@@ -3,9 +3,15 @@ import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
 import {HttpsError, onCall, type CallableRequest} from "firebase-functions/v2/https";
 import {drawRequest, requestActor, requireLocal} from "./access";
-import {administrativeResult, finalize, listDrawGivers, personalResult} from "./draw";
+import {finalize, listOwnGifts, personalResult} from "./draw";
+import {inclusionRequest, manageInclusion as updateInclusion} from "./inclusion";
 
 initializeApp();
+
+export const manageInclusion = onCall({region: "us-central1"}, (request) => safe(async () => {
+  const actor = await activeActor(request);
+  return updateInclusion(getFirestore(), actor, inclusionRequest(request.data));
+}));
 
 async function activeActor(request: CallableRequest<unknown>) {
   requireLocal();
@@ -42,16 +48,20 @@ export const finalizeDraw = onCall({region: "us-central1"}, (request) => safe(as
 export const getMyDrawResult = onCall({region: "us-central1"}, (request) => safe(async () => {
   const actor = await activeActor(request);
   const location = drawRequest(request.data, "giver");
-  return personalResult(getFirestore(), actor, location, location.giverId!);
+  return personalResult(getFirestore(), actor, location, location.giverId!, location.includeProfile);
 }));
 
-export const revealDraw = onCall({region: "us-central1"}, (request) => safe(async () => {
+export const getMyDrawGifts = onCall({region: "us-central1"}, (request) => safe(async () => {
   const actor = await activeActor(request);
-  const location = drawRequest(request.data, "admin");
-  return administrativeResult(getFirestore(), actor, location, location.giverId);
+  return listOwnGifts(getFirestore(), actor, drawRequest(request.data, "none"));
 }));
 
-export const getDrawGivers = onCall({region: "us-central1"}, (request) => safe(async () => {
-  const actor = await activeActor(request);
-  return listDrawGivers(getFirestore(), actor, drawRequest(request.data, "none"));
-}));
+async function administrativeDisclosureUnavailable(request: CallableRequest<unknown>) {
+  await activeActor(request);
+  throw new HttpsError("permission-denied", "La consulta administrativa de asignaciones está deshabilitada.");
+}
+
+export const revealDraw = onCall({region: "us-central1"}, (request) =>
+  safe(() => administrativeDisclosureUnavailable(request)));
+export const getDrawGivers = onCall({region: "us-central1"}, (request) =>
+  safe(() => administrativeDisclosureUnavailable(request)));

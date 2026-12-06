@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../shared/widgets/toco_feedback.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../auth/models/auth_user.dart';
 import '../models/family_group.dart';
@@ -28,6 +29,7 @@ class _GroupFormPageState extends State<GroupFormPage>
   late final _description = TextEditingController(
     text: widget.existing?.description,
   );
+  bool _dirty = false;
 
   @override
   void dispose() {
@@ -58,26 +60,40 @@ class _GroupFormPageState extends State<GroupFormPage>
   }
 
   @override
-  Widget build(BuildContext context) => WorkspacePage(
-    title: widget.existing == null ? 'Crear grupo' : 'Editar grupo',
-    maxWidth: 520,
-    children: [
-      Form(
-        key: _form,
-        child: NameDescriptionFields(
-          name: _name,
-          description: _description,
-          nameLabel: 'Nombre del grupo',
+  Widget build(BuildContext context) => WorkspaceEdits(
+    dirty: _dirty,
+    busy: busy,
+    child: WorkspacePage(
+      title: widget.existing == null ? 'Crear grupo' : 'Editar grupo',
+      maxWidth: 520,
+      children: [
+        WorkspaceCard(
+          child: Form(
+            key: _form,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const TocoIconBadge(icon: Icons.groups_outlined),
+                const SizedBox(height: 16),
+                NameDescriptionFields(
+                  name: _name,
+                  description: _description,
+                  nameLabel: 'Nombre del grupo',
+                  onChanged: (_) => setState(() => _dirty = true),
+                ),
+              ],
+            ),
+          ),
         ),
-      ),
-      WorkspaceNotice(message: failure, busy: busy),
-      const SizedBox(height: 12),
-      FilledButton(
-        onPressed: busy ? null : _submit,
-        child: Text(
-          widget.existing == null ? 'Crear grupo' : 'Guardar cambios',
+        WorkspaceNotice(message: failure, busy: busy),
+        const SizedBox(height: 12),
+        FilledButton(
+          onPressed: busy ? null : _submit,
+          child: Text(
+            widget.existing == null ? 'Crear grupo' : 'Guardar cambios',
+          ),
         ),
-      ),
-    ],
+      ],
+    ),
   );
 }

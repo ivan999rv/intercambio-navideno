@@ -1,10 +1,71 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/theme/toco_theme.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 
 String workspaceMessage(Object error) => error is WorkspaceFailure
     ? error.message
     : 'No pudimos completar la solicitud. Comprueba tu conexión y vuelve a intentarlo.';
+
+Future<bool> confirmDiscardChanges(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      useRootNavigator: false,
+      builder: (context) => AlertDialog(
+        title: const Text('¿Descartar cambios?'),
+        content: const Text(
+          'Los cambios que todavía no guardaste se perderán.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Seguir editando'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Descartar'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
+class WorkspaceEdits extends StatefulWidget {
+  const WorkspaceEdits({
+    required this.dirty,
+    required this.busy,
+    required this.child,
+    super.key,
+  });
+
+  final bool dirty;
+  final bool busy;
+  final Widget child;
+
+  @override
+  State<WorkspaceEdits> createState() => _WorkspaceEditsState();
+}
+
+class _WorkspaceEditsState extends State<WorkspaceEdits> {
+  bool _confirming = false;
+
+  Future<void> _discard() async {
+    if (!widget.dirty || widget.busy || _confirming) return;
+    _confirming = true;
+    final discard = await confirmDiscardChanges(context);
+    _confirming = false;
+    if (discard && mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !widget.dirty && !widget.busy,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _discard();
+    },
+    child: widget.child,
+  );
+}
 
 mixin WorkspaceAction<T extends StatefulWidget> on State<T> {
   bool busy = false;
@@ -39,30 +100,55 @@ class WorkspaceNotice extends StatelessWidget {
   final VoidCallback? onRetry;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (busy)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 10),
-          child: LinearProgressIndicator(semanticsLabel: 'Cargando'),
-        ),
-      if (message case final text?)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Semantics(liveRegion: true, child: Text(text)),
-        ),
-      if (onRetry != null)
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TextButton(
-            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            onPressed: onRetry,
-            child: const Text('Reintentar'),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (busy)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: TocoSpace.md),
+            child: LinearProgressIndicator(semanticsLabel: 'Cargando'),
           ),
-        ),
-    ],
-  );
+        if (message case final text?)
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: onRetry == null
+                  ? color.secondaryContainer
+                  : color.errorContainer,
+              borderRadius: BorderRadius.circular(TocoRadius.control),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(TocoSpace.md),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    onRetry == null ? Icons.info_outline : Icons.error_outline,
+                    color: onRetry == null
+                        ? color.onSecondaryContainer
+                        : color.error,
+                  ),
+                  const SizedBox(width: TocoSpace.sm),
+                  Expanded(
+                    child: Semantics(liveRegion: true, child: Text(text)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (onRetry != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: onRetry,
+              child: const Text('Reintentar'),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class WorkspaceContent extends StatelessWidget {
@@ -94,6 +180,7 @@ class WorkspacePage extends StatelessWidget {
     required this.children,
     this.maxWidth = 680,
     this.wrapTitle = false,
+    this.actions,
     super.key,
   });
 
@@ -101,10 +188,12 @@ class WorkspacePage extends StatelessWidget {
   final List<Widget> children;
   final double maxWidth;
   final bool wrapTitle;
+  final List<Widget>? actions;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
+      actions: actions,
       toolbarHeight: wrapTitle
           ? MediaQuery.textScalerOf(context)
                 .scale(kToolbarHeight)
@@ -129,7 +218,7 @@ class WorkspaceHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 20, bottom: 10),
+    padding: const EdgeInsets.only(top: TocoSpace.xl, bottom: TocoSpace.md),
     child: Semantics(
       header: true,
       child: Text(text, style: Theme.of(context).textTheme.headlineSmall),
@@ -138,24 +227,29 @@ class WorkspaceHeading extends StatelessWidget {
 }
 
 class WorkspaceCard extends StatelessWidget {
-  const WorkspaceCard({required this.child, this.onTap, this.tint, super.key});
+  const WorkspaceCard({
+    required this.child,
+    this.onTap,
+    this.tint,
+    this.margin = const EdgeInsets.only(bottom: TocoSpace.md),
+    this.padding = const EdgeInsets.all(TocoSpace.lg),
+    super.key,
+  });
 
   final Widget child;
   final VoidCallback? onTap;
   final Color? tint;
+  final EdgeInsetsGeometry margin;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) => Card.outlined(
     color: tint ?? Theme.of(context).colorScheme.surface,
-    margin: const EdgeInsets.only(bottom: 12),
+    margin: margin,
     clipBehavior: Clip.antiAlias,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(18),
-      side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
-    ),
     child: InkWell(
       onTap: onTap,
-      child: Padding(padding: const EdgeInsets.all(16), child: child),
+      child: Padding(padding: padding, child: child),
     ),
   );
 }
@@ -181,9 +275,10 @@ class WorkspaceMenu<T> extends StatelessWidget {
     enabled: enabled,
     position: PopupMenuPosition.under,
     requestFocus: true,
-    color: Theme.of(context).colorScheme.surface,
-    elevation: 4,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    popUpAnimationStyle: AnimationStyle(
+      duration: TocoMotion.durationOf(context),
+      reverseDuration: TocoMotion.durationOf(context),
+    ),
     itemBuilder: itemBuilder,
     onSelected: onSelected,
   );
@@ -192,7 +287,6 @@ class WorkspaceMenu<T> extends StatelessWidget {
 InputDecoration workspaceField(String label) => InputDecoration(
   labelText: label,
   floatingLabelBehavior: FloatingLabelBehavior.always,
-  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
   errorMaxLines: 4,
 );
 
@@ -201,34 +295,62 @@ class NameDescriptionFields extends StatelessWidget {
     required this.name,
     required this.description,
     required this.nameLabel,
+    this.onChanged,
+    this.externalLabels = false,
     super.key,
   });
 
   final TextEditingController name;
   final TextEditingController description;
   final String nameLabel;
+  final ValueChanged<String>? onChanged;
+  final bool externalLabels;
 
   @override
   Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      TextFormField(
-        controller: name,
-        textCapitalization: TextCapitalization.sentences,
-        maxLength: 80,
-        textInputAction: TextInputAction.next,
-        decoration: workspaceField(nameLabel),
-        validator: (value) =>
-            (value?.trim().isEmpty ?? true) ? 'Escribe un nombre.' : null,
+      _field(
+        nameLabel,
+        TextFormField(
+          controller: name,
+          textCapitalization: TextCapitalization.sentences,
+          maxLength: 80,
+          textInputAction: TextInputAction.next,
+          onChanged: onChanged,
+          decoration: _decoration(nameLabel),
+          validator: (value) =>
+              (value?.trim().isEmpty ?? true) ? 'Escribe un nombre.' : null,
+        ),
       ),
       const SizedBox(height: 12),
-      TextFormField(
-        controller: description,
-        textCapitalization: TextCapitalization.sentences,
-        maxLength: 500,
-        minLines: 2,
-        maxLines: 4,
-        decoration: workspaceField('Descripción (opcional)'),
+      _field(
+        'Descripción (opcional)',
+        TextFormField(
+          controller: description,
+          textCapitalization: TextCapitalization.sentences,
+          maxLength: 500,
+          minLines: 2,
+          maxLines: 4,
+          onChanged: onChanged,
+          decoration: _decoration('Descripción (opcional)'),
+        ),
       ),
     ],
   );
+
+  InputDecoration _decoration(String label) => externalLabels
+      ? const InputDecoration(errorMaxLines: 4)
+      : workspaceField(label);
+
+  Widget _field(String label, Widget field) => externalLabels
+      ? Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(label),
+            const SizedBox(height: TocoSpace.xs),
+            Semantics(label: label, child: field),
+          ],
+        )
+      : field;
 }

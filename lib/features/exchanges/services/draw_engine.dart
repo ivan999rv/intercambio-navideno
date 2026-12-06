@@ -1,11 +1,9 @@
-import 'dart:math';
-
 import '../models/draw_restriction.dart';
 
 abstract final class DrawEngine {
   static const maxParticipants = 100;
 
-  /// Finds a complete matching, or returns null when none exists.
+  /// Finds a witness for the local feasibility check. Only the server samples the draw.
   static Map<String, String>? assign(
     Iterable<String> ids,
     Iterable<DrawRestriction> restrictions,
@@ -35,19 +33,15 @@ abstract final class DrawEngine {
     }
     if (givers.length < 2) return null;
 
-    final random = Random.secure();
-    givers.shuffle(random);
     final candidates = {
       for (final giver in givers)
-        giver:
-            givers
-                .where(
-                  (recipient) =>
-                      recipient != giver &&
-                      blocked[giver]?.contains(recipient) != true,
-                )
-                .toList()
-              ..shuffle(random),
+        giver: givers
+            .where(
+              (recipient) =>
+                  recipient != giver &&
+                  blocked[giver]?.contains(recipient) != true,
+            )
+            .toList(),
     };
     final giverByRecipient = <String, String>{};
 

@@ -145,6 +145,12 @@ class AuthController extends ChangeNotifier {
   Future<bool> resetPassword(String email) =>
       _run(() => _auth.requestPasswordReset(email.trim()));
 
+  Future<bool> renameProfile(String name) => _run(() async {
+    await _auth.updateDisplayName(name.trim());
+    _acceptUser(_auth.currentUser);
+    await syncProfile();
+  });
+
   Future<bool> signOut() => _run(() async {
     await _auth.signOut();
     _acceptUser(null);

@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
+import '../../../shared/widgets/toco_feedback.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../groups/repositories/workspace_repository.dart';
 import '../models/group_invitation.dart';
@@ -71,7 +73,23 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(invite.label, style: Theme.of(context).textTheme.titleMedium),
+        Row(
+          children: [
+            const TocoIconBadge(icon: Icons.link),
+            const SizedBox(width: TocoSpace.md),
+            Flexible(
+              child: TocoStatusBadge(
+                invite.label,
+                color: invite.canAccept
+                    ? TocoPalette.success
+                    : TocoPalette.muted,
+                background: invite.canAccept
+                    ? TocoPalette.successSoft
+                    : TocoPalette.ivory,
+              ),
+            ),
+          ],
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: SelectableText(invite.code),
@@ -108,6 +126,7 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
           ),
         if (invite.status == InvitationStatus.active)
           TextButton(
+            style: TextButton.styleFrom(foregroundColor: TocoPalette.error),
             onPressed: busy ? null : () => _revoke(invite.code),
             child: const Text('Revocar'),
           ),
@@ -119,8 +138,11 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
   Widget build(BuildContext context) => WorkspacePage(
     title: 'Invitaciones',
     children: [
-      const Text(
-        'Cada invitación sirve una sola vez. Los códigos nuevos vencen en 24 horas.',
+      const WorkspaceCard(
+        tint: TocoPalette.ivory,
+        child: Text(
+          'Cada invitación sirve una sola vez. Los códigos nuevos vencen en 24 horas.',
+        ),
       ),
       const SizedBox(height: 12),
       FilledButton.icon(
@@ -143,7 +165,11 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
             );
           }
           if (snapshot.data!.isEmpty) {
-            return const Text('Aún no has generado invitaciones.');
+            return const TocoEmptyState(
+              icon: Icons.link,
+              title: 'Aún no has generado invitaciones.',
+              message: 'Genera un enlace para invitar a otra persona al grupo.',
+            );
           }
           return Column(children: snapshot.data!.map(_card).toList());
         },

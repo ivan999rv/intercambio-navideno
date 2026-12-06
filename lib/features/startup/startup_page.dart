@@ -6,6 +6,7 @@ import '../../shared/widgets/brand_header.dart';
 import '../../shared/widgets/centered_content.dart';
 import '../auth/controllers/auth_controller.dart';
 import '../auth/screens/auth_flow.dart';
+import '../auth/widgets/auth_form_frame.dart';
 import '../groups/repositories/workspace_repository.dart';
 import '../invitations/services/invitation_platform.dart';
 import '../invitations/services/pending_invitation.dart';
@@ -108,22 +109,14 @@ class _StartupPageState extends State<StartupPage> {
   Widget _content(AsyncSnapshot<void> snapshot) {
     if (snapshot.connectionState == ConnectionState.done) {
       if (snapshot.hasError) {
-        return CenteredContent(
+        return Semantics(
           key: const ValueKey('startup-error'),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          liveRegion: true,
+          child: AuthFormFrame(
+            title: 'No se pudo iniciar Tocó.',
+            icon: Icons.cloud_off_outlined,
+            subtitle: 'Comprueba tu conexión y vuelve a intentarlo.',
             children: [
-              const BrandHeader(),
-              const SizedBox(height: 32),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  'No se pudo iniciar Tocó.',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-              ),
-              const SizedBox(height: 16),
               FilledButton(onPressed: _retry, child: const Text('Reintentar')),
             ],
           ),

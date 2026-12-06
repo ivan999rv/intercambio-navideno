@@ -2,6 +2,8 @@ rules_version = '2';
 
 // users/{uid}: perfil privado de una cuenta con correo verificado.
 // uid y createdAt son inmutables. photoUrl es opcional.
+// users/{uid}/personal/gifts y users/{uid}/dependents/{id}/personal/gifts:
+// valores privados, lista de campos autorizados para el destinatario y updatedAt.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isVerifiedOwner(uid) {
@@ -37,6 +39,48 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) &&
         request.resource.data.updatedAt == request.time;
+    }
+
+    function optionalText(data, field, maximum) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maximum);
+    }
+
+    function validPersonal(data, dependent) {
+      let values = data.values;
+      let fields = ['avatar', 'age', 'about', 'likes', 'hobbies', 'colors', 'clothing',
+        'pants', 'shoeSize', 'wishlist', 'ideas', 'avoid'];
+      return data.keys().hasOnly(['values', 'shared', 'updatedAt']) &&
+        values is map && values.keys().hasOnly(fields.concat(['shoeSystem'])) &&
+        data.shared is list && data.shared.size() <= fields.size() &&
+        data.shared.toSet().size() == data.shared.size() && data.shared.hasOnly(fields) &&
+        data.updatedAt == request.time &&
+        (!('avatar' in values) || (
+          values.avatar in ['cherry', 'gold', 'green', 'blue', 'gift', 'leaf', 'star', 'heart', 'google'] &&
+          (!dependent || values.avatar != 'google')
+        )) &&
+        (!('age' in values) || (!dependent && values.age is int && values.age >= 0 && values.age <= 120)) &&
+        optionalText(values, 'about', 500) && optionalText(values, 'likes', 500) &&
+        optionalText(values, 'hobbies', 500) && optionalText(values, 'wishlist', 500) &&
+        optionalText(values, 'ideas', 500) && optionalText(values, 'avoid', 500) &&
+        optionalText(values, 'clothing', 32) && optionalText(values, 'pants', 32) &&
+        (!('colors' in values) || (values.colors is string && values.colors.size() <= 47 &&
+          values.colors.matches('^#[0-9A-F]{6}(,#[0-9A-F]{6}){0,5}$'))) &&
+        (('shoeSize' in values) == ('shoeSystem' in values)) &&
+        (!('shoeSize' in values) || (values.shoeSize is string &&
+          values.shoeSize.size() > 0 && values.shoeSize.size() <= 16 &&
+          values.shoeSystem in ['MX', 'US', 'EU', 'UK', 'cm']));
+    }
+
+    match /users/{uid}/personal/gifts {
+      allow get: if isVerifiedOwner(uid);
+      allow create, update: if isVerifiedOwner(uid) && validPersonal(request.resource.data, false);
+    }
+
+    match /users/{uid}/dependents/{dependentId}/personal/gifts {
+      allow get: if isVerifiedOwner(uid);
+      allow create, update: if isVerifiedOwner(uid) &&
+        getAfter(dependentPath(uid, dependentId)).data.active == true &&
+        validPersonal(request.resource.data, true);
     }
 
     // La autoridad es groups/{groupId}/members/{uid}. El índice personal
@@ -87,15 +131,6 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['displayName', 'age', 'active', 'updatedAt']) &&
         request.resource.data.updatedAt == request.time;
-    }
-
-    function validLink(groupId, id, link) {
-      let fields = ['guardianUid', 'dependentId', 'membershipJoinedAt', 'linkedAt'];
-      return link.keys().hasAll(fields) && link.keys().hasOnly(fields) &&
-        link.guardianUid == request.auth.uid && validGroupId(link.dependentId) &&
-        id == link.guardianUid + '_' + link.dependentId &&
-        link.membershipJoinedAt is timestamp && link.linkedAt == request.time &&
-        link.membershipJoinedAt == getAfter(memberPath(groupId, link.guardianUid)).data.joinedAt;
     }
 
     function validPublishedName(groupId, link, data) {
@@ -219,6 +254,17 @@ service cloud.firestore {
           codeUsed(groupId, index.inviteCode) && usedBy(groupId, index.inviteCode, uid)));
     }
 
+    match /users/{uid}/notifications/{eventId} {
+      allow get, list: if isVerifiedOwner(uid);
+    }
+
+    match /users/{uid}/notificationReads/{eventId} {
+      allow get, list: if isVerifiedOwner(uid);
+      allow create, update: if isVerifiedOwner(uid) &&
+        request.resource.data.keys().hasOnly(['readAt']) &&
+        request.resource.data.readAt == request.time;
+    }
+
     match /users/{uid}/memberships/{groupId} {
       allow get, list: if isVerifiedOwner(uid);
       allow create: if isVerifiedOwner(uid) && validGroupId(groupId) &&
@@ -259,16 +305,18 @@ service cloud.firestore {
           exists(indexPath(groupId, uid)) && !existsAfter(indexPath(groupId, uid));
       }
 
+      match /joinRequests/{requestId} {
+        allow get, list: if isMember(groupId) &&
+          (canManage(groupId) || resource.data.guardianUid == request.auth.uid);
+      }
+
+      match /joinEvents/{eventId} {
+        allow get, list: if canManage(groupId);
+      }
+
       match /linkedParticipants/{participantId} {
         // The directory is listable by members. It contains no name or age.
         allow get, list: if isMember(groupId);
-        allow create: if verified() && validLink(groupId, participantId, request.resource.data) &&
-          validPublishedName(groupId, request.resource.data, getAfter(linkedNamePath(groupId, participantId)).data);
-        allow update: if verified() && validLink(groupId, participantId, request.resource.data) &&
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['membershipJoinedAt', 'linkedAt']) &&
-          request.resource.data.membershipJoinedAt != resource.data.membershipJoinedAt &&
-          validPublishedName(groupId, request.resource.data, getAfter(linkedNamePath(groupId, participantId)).data);
 
         match /details/profile {
           // A point read checks the current private profile and membership.
@@ -323,6 +371,11 @@ service cloud.firestore {
             allow create, update: if verified() && editableExchangeAfter(groupId, exchangeId) &&
               ownsEligibleRegistration(groupId, exchangeId, participantId, true) &&
               validGiftPreferences(groupId, exchangeId, participantId);
+            allow update: if verified() &&
+              ownsEligibleRegistration(groupId, exchangeId, participantId, true) &&
+              validGiftPreferences(groupId, exchangeId, participantId) &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shared', 'updatedAt']) &&
+              request.resource.data.shared.hasOnly(resource.data.get('shared', ['likes', 'preferences', 'ideas']));
           }
         }
 
@@ -451,11 +504,14 @@ service cloud.firestore {
 
     function validGiftPreferences(groupId, exchangeId, participantId) {
       let data = request.resource.data;
-      let fields = ['likes', 'preferences', 'ideas', 'registeredAt', 'updatedAt'];
-      return data.keys().hasAll(fields) && data.keys().hasOnly(fields) &&
-        data.likes is string && data.likes.size() <= 500 &&
-        data.preferences is string && data.preferences.size() <= 500 &&
-        data.ideas is string && data.ideas.size() <= 500 &&
+      let fields = ['likes', 'preferences', 'ideas', 'wishlist', 'avoid'];
+      return data.keys().hasOnly(fields.concat(['registeredAt', 'updatedAt', 'shared'])) &&
+        data.shared is list && data.shared.size() <= fields.size() &&
+        data.shared.toSet().size() == data.shared.size() && data.shared.hasOnly(fields) &&
+        data.keys().hasAll(data.shared) &&
+        optionalText(data, 'likes', 500) && optionalText(data, 'preferences', 500) &&
+        optionalText(data, 'ideas', 500) && optionalText(data, 'wishlist', 500) &&
+        optionalText(data, 'avoid', 500) &&
         data.registeredAt == getAfter(registrationPath(groupId, exchangeId, participantId)).data.registeredAt &&
         data.updatedAt == request.time;
     }

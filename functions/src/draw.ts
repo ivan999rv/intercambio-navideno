@@ -2,8 +2,9 @@ import {randomBytes} from "node:crypto";
 import {FieldValue, Timestamp, type DocumentData, type DocumentReference,
   type DocumentSnapshot, type Firestore, type Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
-import {type Actor, requireRecentAuth, validId} from "./access";
-import {type Edge, match, maxParticipants} from "./matching";
+import {type Actor, validId} from "./access";
+import {type Edge, sampleDraw, maxParticipants} from "./matching";
+import {discloseGiftProfile} from "./gift-profile";
 
 type Enrollment = {
   id: string;
@@ -13,7 +14,7 @@ type Enrollment = {
   sourceAt: Timestamp;
   registeredAt: Timestamp;
 };
-type Candidate = Enrollment & {name: string};
+type Candidate = Enrollment & {name: string; dependentId?: string; age?: number};
 type Assignment = {
   drawId: string;
   giverName: string;
@@ -98,13 +99,13 @@ async function eligible(db: Firestore, read: ReturnType<typeof reader>, refs: Re
       !sameTime(publication.linkedAt, item.sourceAt) || publication.displayName !== dependent.displayName) {
     return null;
   }
-  return {...item, name: publication.displayName};
+  return {...item, name: publication.displayName, dependentId: link.dependentId, age: dependent.age};
 }
 
 export async function finalize(db: Firestore, actor: Actor, location: Location) {
   const refs = references(db, location);
-  const seed = randomBytes(32);
   const drawId = randomBytes(16).toString("hex");
+  let lastSample: {configuration: string; outcome: ReturnType<typeof sampleDraw>} | undefined;
   return db.runTransaction(async (tx) => {
     const read = reader(tx);
     await requireMember(read, refs, actor, true);
@@ -151,8 +152,25 @@ export async function finalize(db: Firestore, actor: Actor, location: Location) 
         edges.push({giverId, recipientId});
       }
     }
-    const result = match([...candidates.keys()], edges, seed);
-    if (!result) throw new HttpsError("failed-precondition", "No hay una asignación que respete todas las restricciones.");
+    const ids = [...candidates.keys()].sort();
+    const configuration = JSON.stringify([ids, restrictions.docs.map((doc) => doc.id)]);
+    // Reuse the sample if Firestore retries the same inputs.
+    if (lastSample?.configuration !== configuration) {
+      lastSample = {configuration, outcome: sampleDraw(ids, edges)};
+    }
+    const outcome = lastSample.outcome;
+    if (outcome.status === "impossible") {
+      throw new HttpsError("failed-precondition", "No hay una asignación que respete todas las restricciones.");
+    }
+    if (outcome.status === "exhausted") {
+      throw new HttpsError("resource-exhausted",
+        "Existe una asignación válida, pero se agotaron los intentos del sorteo uniforme. Puedes reintentar o revisar las restricciones.",
+        {reason: "uniform-sampling-limit"});
+    }
+    const group = await read(refs.group);
+    const groupName = group?.name;
+    if (typeof groupName !== "string" || typeof exchange.name !== "string") throw inconsistent();
+    const result = outcome.assignments;
     for (const [giver, recipient] of result) {
       const from = candidates.get(giver)!;
       const to = candidates.get(recipient)!;
@@ -160,6 +178,13 @@ export async function finalize(db: Firestore, actor: Actor, location: Location) 
         giverRegisteredAt: from.registeredAt, recipientId: recipient, recipientName: to.name,
         recipientRegisteredAt: to.registeredAt};
       tx.create(refs.assignments.doc(giver), assignment);
+    }
+    for (const uid of new Set([...candidates.values()].map((person) => person.ownerUid))) {
+      tx.create(db.collection("users").doc(uid).collection("notifications").doc(drawId), {
+        type: "drawAvailable", groupId: location.groupId, groupName,
+        exchangeId: location.exchangeId, exchangeName: exchange.name,
+        createdAt: FieldValue.serverTimestamp(),
+      });
     }
     tx.update(refs.exchange, {status: "drawn", drawId, drawCount: result.size,
       drawnAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()});
@@ -187,7 +212,28 @@ function readAssignment(doc: DocumentSnapshot, drawId: string): Assignment {
   return data as Assignment;
 }
 
-export async function personalResult(db: Firestore, actor: Actor, location: Location, giverId: string) {
+export async function listOwnGifts(db: Firestore, actor: Actor, location: Location) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    const read = reader(tx);
+    await requireMember(read, refs, actor, false);
+    const {drawId, drawCount} = requireDraw(await read(refs.exchange));
+    const found = await tx.get(refs.assignments.where("ownerUid", "==", actor.uid).limit(maxParticipants + 1));
+    if (found.size > drawCount) throw inconsistent();
+    const gifts = await Promise.all(found.docs.map(async (doc) => {
+      const assignment = readAssignment(doc, drawId);
+      const giver = enrollment(await tx.get(refs.registrations.doc(doc.id)));
+      if (!giver || giver.ownerUid !== actor.uid ||
+          !giver.registeredAt.isEqual(assignment.giverRegisteredAt)) return null;
+      const person = await eligible(db, read, refs, giver);
+      return person ? {id: person.id, name: person.name} : null;
+    }));
+    return {gifts: gifts.filter((gift) => gift !== null)};
+  });
+}
+
+export async function personalResult(db: Firestore, actor: Actor, location: Location, giverId: string,
+    includeProfile = false) {
   const refs = references(db, location);
   return db.runTransaction(async (tx) => {
     const read = reader(tx);
@@ -206,47 +252,24 @@ export async function personalResult(db: Firestore, actor: Actor, location: Loca
     }
     const recipientRef = refs.registrations.doc(assignment.recipientId);
     const recipient = enrollment(await tx.get(recipientRef));
-    let notes = null;
-    if (recipient && recipient.registeredAt.isEqual(assignment.recipientRegisteredAt) &&
-        await eligible(db, read, refs, recipient)) {
-      const data = await read(recipientRef.collection("private").doc("preferences"));
-      if (data && sameTime(data.registeredAt, assignment.recipientRegisteredAt)) {
-        const safe = (v: unknown) => typeof v === "string" && [...v].length <= 500 ? v : "";
-        notes = {likes: safe(data.likes), preferences: safe(data.preferences), ideas: safe(data.ideas)};
-      }
+    const target = recipient && recipient.registeredAt.isEqual(assignment.recipientRegisteredAt) ?
+      await eligible(db, read, refs, recipient) : null;
+    let disclosed: ReturnType<typeof discloseGiftProfile> = {notes: null};
+    if (target) {
+      const user = db.collection("users").doc(target.ownerUid);
+      const owner = target.dependentId ? user.collection("dependents").doc(target.dependentId) : user;
+      const [specific, profile] = await Promise.all([
+        read(recipientRef.collection("private").doc("preferences")),
+        read(owner.collection("personal").doc("gifts")),
+      ]);
+      disclosed = discloseGiftProfile(profile,
+        specific && sameTime(specific.registeredAt, assignment.recipientRegisteredAt) ? specific : undefined,
+        includeProfile, target.dependentId ? {age: target.age} : undefined);
     }
     const date = exchange?.date;
     if (!(date instanceof Timestamp)) throw inconsistent();
     const budget = exchange?.budgetCents;
     const budgetCents = Number.isSafeInteger(budget) && budget > 0 && budget <= 100000000 ? budget : null;
-    return {recipientName: assignment.recipientName, notes, budgetCents, deliveryDate: date.toMillis()};
-  });
-}
-
-export async function administrativeResult(db: Firestore, actor: Actor, location: Location, giverId?: string) {
-  requireRecentAuth(actor.authTime);
-  const refs = references(db, location);
-  return db.runTransaction(async (tx) => {
-    const read = reader(tx);
-    await requireMember(read, refs, actor, true);
-    const {drawId, drawCount} = requireDraw(await read(refs.exchange));
-    const selected = giverId ? [await tx.get(refs.assignments.doc(giverId))] :
-      (await tx.get(refs.assignments.limit(maxParticipants + 1))).docs;
-    if (!giverId && selected.length !== drawCount) throw inconsistent();
-    const assignments = selected.map((doc) => readAssignment(doc, drawId));
-    if (new Set(assignments.map((item) => item.recipientId)).size !== assignments.length) throw inconsistent();
-    return {assignments: assignments.map(({giverName, recipientName}) => ({giverName, recipientName}))};
-  });
-}
-
-export async function listDrawGivers(db: Firestore, actor: Actor, location: Location) {
-  const refs = references(db, location);
-  return db.runTransaction(async (tx) => {
-    const read = reader(tx);
-    await requireMember(read, refs, actor, true);
-    const {drawId, drawCount} = requireDraw(await read(refs.exchange));
-    const docs = await tx.get(refs.assignments.limit(maxParticipants + 1));
-    if (docs.size !== drawCount) throw inconsistent();
-    return {givers: docs.docs.map((doc) => ({id: doc.id, name: readAssignment(doc, drawId).giverName}))};
+    return {recipientName: assignment.recipientName, ...disclosed, budgetCents, deliveryDate: date.toMillis()};
   });
 }

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
+import '../../../shared/widgets/toco_feedback.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../auth/models/auth_user.dart';
 import '../../groups/repositories/workspace_repository.dart';
@@ -82,26 +84,37 @@ class _JoinGroupPageState extends State<JoinGroupPage>
   @override
   Widget build(BuildContext context) => WorkspacePage(
     title: 'Unirme a un grupo',
+    wrapTitle: true,
     maxWidth: 540,
     children: [
       if (widget.initialCode == null)
-        Form(
-          key: _form,
-          child: TextFormField(
-            controller: _code,
-            enabled: !busy,
-            textCapitalization: TextCapitalization.characters,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: workspaceField('Código de invitación'),
-            validator: (value) => InvitationCode.normalize(value ?? '') == null
-                ? 'Escribe el código de 26 caracteres.'
-                : null,
-            onChanged: (_) => setState(() {
-              _invitation = null;
-              failure = null;
-            }),
-            onFieldSubmitted: (_) => _review(),
+        WorkspaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TocoIconBadge(icon: Icons.link),
+              const SizedBox(height: TocoSpace.md),
+              Form(
+                key: _form,
+                child: TextFormField(
+                  controller: _code,
+                  enabled: !busy,
+                  textCapitalization: TextCapitalization.characters,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: workspaceField('Código de invitación'),
+                  validator: (value) =>
+                      InvitationCode.normalize(value ?? '') == null
+                      ? 'Escribe el código de 26 caracteres.'
+                      : null,
+                  onChanged: (_) => setState(() {
+                    _invitation = null;
+                    failure = null;
+                  }),
+                  onFieldSubmitted: (_) => _review(),
+                ),
+              ),
+            ],
           ),
         ),
       const SizedBox(height: 12),
@@ -112,12 +125,27 @@ class _JoinGroupPageState extends State<JoinGroupPage>
           child: const Text('Revisar código'),
         )
       else ...[
-        const WorkspaceHeading('Confirma tu invitación'),
-        const Text(
-          'Al aceptar, te unirás al grupo y el código quedará utilizado.',
+        WorkspaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TocoIconBadge(icon: Icons.mark_email_read_outlined),
+              const SizedBox(height: TocoSpace.md),
+              Text(
+                'Confirma tu invitación',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: TocoSpace.sm),
+              const Text(
+                'Al aceptar, te unirás al grupo y el código quedará utilizado.',
+              ),
+              if (widget.initialCode != null) ...[
+                const SizedBox(height: TocoSpace.sm),
+                Text('Cuenta: ${widget.user.email}'),
+              ],
+            ],
+          ),
         ),
-        if (widget.initialCode != null) Text('Cuenta: ${widget.user.email}'),
-        const SizedBox(height: 16),
         FilledButton(
           onPressed: busy ? null : _accept,
           child: const Text('Aceptar invitación'),

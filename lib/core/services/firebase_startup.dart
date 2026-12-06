@@ -9,6 +9,7 @@ import '../../features/auth/repositories/firestore_profile_repository.dart';
 import '../../features/auth/services/firebase_auth_service.dart';
 import '../../features/exchanges/repositories/functions_draw_results_repository.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
+import '../../features/inclusion/firestore_inclusion_repository.dart';
 import '../../firebase_options.dart';
 import 'firestore_workspace_repository.dart';
 
@@ -63,6 +64,11 @@ AuthController createAuthController() => AuthController(
 WorkspaceRepository? createWorkspaceRepository() => useFirebaseEmulators
     ? FirestoreWorkspaceRepository(
         FirebaseFirestore.instance,
+        inclusion: FirestoreInclusionRepository(
+          FirebaseFirestore.instance,
+          FirebaseFunctions.instance,
+          FirebaseAuth.instance,
+        ),
         drawResults: FunctionsDrawResultsRepository(
           FirebaseFunctions.instance,
           FirebaseAuth.instance,

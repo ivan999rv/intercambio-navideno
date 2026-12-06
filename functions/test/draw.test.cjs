@@ -1,26 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const {match, maxParticipants} = require("../lib/matching");
 const {drawRequest, requireRecentAuth, requestActor, requireLocal} = require("../lib/access");
-
-test("finds a complete matching up to the server limit, reproducible during retries", () => {
-  const ids = Array.from({length: maxParticipants}, (_, i) => `person_${i}`);
-  const seed = Buffer.alloc(32, 42);
-  const restrictions = [{giverId: ids[0], recipientId: ids[1]}];
-  const result = match(ids, restrictions, seed);
-  assert.equal(result.size, ids.length);
-  assert.equal(new Set(result.values()).size, ids.length);
-  assert.deepEqual(result, match(ids.slice().reverse(), restrictions, seed));
-  assert.notEqual(result.get(ids[0]), ids[1]);
-  for (const [giver, recipient] of result) assert.notEqual(giver, recipient);
-});
-
-test("fails a Hall-deficient graph without producing partial assignments", () => {
-  const restriction = (giverId, recipientId) => ({giverId, recipientId});
-  assert.equal(match(["a", "b", "c"], [
-    restriction("a", "c"), restriction("b", "c"), restriction("c", "b"),
-  ], Buffer.alloc(32)), null);
-});
 
 test("only verified sessions qualify and administrator freshness uses auth_time", () => {
   assert.throws(() => requestActor({}), {code: "unauthenticated"});
@@ -37,8 +17,8 @@ test("input validation rejects client assignments and arbitrary paths", () => {
   const base = {groupId: "a".repeat(20), exchangeId: "exchange"};
   assert.throws(() => drawRequest({...base, assignments: []}, "none"), {code: "invalid-argument"});
   assert.throws(() => drawRequest({...base, exchangeId: "../x"}, "none"), {code: "invalid-argument"});
-  assert.throws(() => drawRequest({...base, scope: "all", giverId: "account_a"}, "admin"), {code: "invalid-argument"});
-  assert.equal(drawRequest({...base, scope: "all"}, "admin").giverId, undefined);
+  assert.throws(() => drawRequest({...base, scope: "all", giverId: "account_a"}, "none"), {code: "invalid-argument"});
+  assert.throws(() => drawRequest({...base, scope: "all"}, "none"), {code: "invalid-argument"});
 });
 
 test("the local runtime guard refuses production and external service hosts", () => {

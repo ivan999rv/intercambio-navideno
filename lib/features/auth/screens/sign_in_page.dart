@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
 import '../controllers/auth_controller.dart';
 import '../validators/auth_validators.dart';
 import '../widgets/auth_fields.dart';
@@ -50,11 +51,11 @@ class _SignInPageState extends State<SignInPage> {
       child: Form(
         key: _form,
         child: AuthFormFrame(
-          title: '¡Bienvenido!',
-          showTagline: true,
+          title: '¡Qué gusto verte!',
+          subtitle: 'Inicia sesión para organizar tus intercambios.',
           children: [
             EmailField(controller: _email),
-            const SizedBox(height: 16),
+            const SizedBox(height: TocoSpace.lg),
             PasswordField(
               controller: _password,
               label: 'Contraseña',
@@ -73,34 +74,61 @@ class _SignInPageState extends State<SignInPage> {
               onPressed: busy ? null : _submit,
               child: const Text('Iniciar sesión', textAlign: TextAlign.center),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: TocoSpace.lg),
               child: Row(
                 children: [
-                  Expanded(child: Divider()),
+                  const Expanded(child: Divider()),
                   Expanded(
-                    flex: 3,
+                    flex: 4,
                     child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: TocoSpace.sm,
+                      ),
                       child: Text(
                         'o continúa con',
                         textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: TocoPalette.muted),
                       ),
                     ),
                   ),
-                  Expanded(child: Divider()),
+                  const Expanded(child: Divider()),
                 ],
               ),
             ),
             OutlinedButton(
               onPressed: busy ? null : controller.signInWithGoogle,
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 52)),
-              child: const Text(
-                'Continuar con Google',
-                textAlign: TextAlign.center,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: TocoPalette.white,
+                foregroundColor: const Color(0xFF1F1F1F),
+                side: const BorderSide(color: Color(0xFF747775)),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: TocoSpace.md,
+                  vertical: TocoSpace.sm,
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  // Official "G" from the locally cached Google Play services SDK.
+                  Image.asset(
+                    'assets/images/google_sign_in.png',
+                    width: 18,
+                    height: 18,
+                    excludeFromSemantics: true,
+                  ),
+                  const SizedBox(width: TocoSpace.md),
+                  const Flexible(
+                    child: Text(
+                      'Continuar con Google',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: TocoSpace.sm),
             AuthLink(
               label: '¿No tienes cuenta? Regístrate',
               onPressed: busy ? null : widget.onRegister,

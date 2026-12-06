@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_config.dart';
+import '../../app/theme/toco_theme.dart';
 import '../../shared/widgets/centered_content.dart';
 
 class WelcomeAnimation extends StatefulWidget {
@@ -69,8 +70,13 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final promptStyle = theme.textTheme.headlineSmall!;
-    final taglineStyle = theme.textTheme.bodyLarge!;
+    final promptStyle = theme.textTheme.headlineMedium!.copyWith(
+      color: TocoPalette.cherryDeep,
+    );
+    final taglineStyle = theme.textTheme.bodyLarge!.copyWith(
+      color: TocoPalette.goldInk,
+      fontWeight: FontWeight.w500,
+    );
     final logo = Image.asset(AppConfig.logo, fit: BoxFit.contain);
 
     return Semantics(
@@ -86,11 +92,14 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
                 width,
                 math.min(320.0, MediaQuery.sizeOf(context).height * .9),
               );
-              const taglineGap = 20.0;
+              const taglineGap = TocoSpace.lg;
+              const ruleHeight = 2.0;
               final textSpace = math.max(
                 _textHeight(_prompt, promptStyle, width),
                 _textHeight(AppConfig.tagline, taglineStyle, width) +
-                    taglineGap,
+                    taglineGap +
+                    TocoSpace.sm +
+                    ruleHeight,
               );
 
               return AnimatedBuilder(
@@ -137,7 +146,7 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
                                     logo,
                                     Positioned(
                                       left: logoWidth * .84,
-                                      bottom: logoWidth * .03,
+                                      bottom: logoWidth * .08,
                                       child: Opacity(
                                         opacity: 1 - recenter,
                                         child: Text('?', style: promptStyle),
@@ -158,10 +167,24 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
                             padding: const EdgeInsets.only(top: taglineGap),
                             child: Opacity(
                               opacity: taglineIn,
-                              child: Text(
-                                AppConfig.tagline,
-                                style: taglineStyle,
-                                textAlign: TextAlign.center,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: TocoSpace.xl,
+                                    height: ruleHeight,
+                                    decoration: const ShapeDecoration(
+                                      color: TocoPalette.gold,
+                                      shape: StadiumBorder(),
+                                    ),
+                                  ),
+                                  const SizedBox(height: TocoSpace.sm),
+                                  Text(
+                                    AppConfig.tagline,
+                                    style: taglineStyle,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
                               ),
                             ),
                           ),

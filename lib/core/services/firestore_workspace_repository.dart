@@ -8,14 +8,27 @@ import '../../features/exchanges/repositories/firestore_exchange_participation_r
 import '../../features/groups/models/family_group.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/invitations/models/group_invitation.dart';
+import '../../features/inclusion/inclusion_repository.dart';
+import '../../features/profiles/personal_profiles_repository.dart';
 
 class FirestoreWorkspaceRepository implements WorkspaceRepository {
-  const FirestoreWorkspaceRepository(this._db, {this.drawResults});
+  const FirestoreWorkspaceRepository(
+    this._db, {
+    this.drawResults,
+    this.inclusion,
+  });
 
   final FirebaseFirestore _db;
 
   @override
   final DrawResultsRepository? drawResults;
+
+  @override
+  final InclusionRepository? inclusion;
+
+  @override
+  PersonalProfilesRepository get personalProfiles =>
+      FirestorePersonalProfilesRepository(_db);
 
   @override
   FirestoreDependentsRepository get dependents =>

@@ -112,12 +112,20 @@ class AuthFlow extends StatelessWidget {
     builder: (context, child) => switch (controller.stage) {
       AuthStage.restoring => CenteredContent(
         child: Semantics(
-          label: 'Comprobando sesión',
-          child: const BrandHeader(),
+          liveRegion: true,
+          child: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              BrandHeader(showTagline: false),
+              Text('Comprobando tu sesión…'),
+            ],
+          ),
         ),
       ),
       AuthStage.sessionError => AuthFormFrame(
         title: 'No se pudo comprobar tu sesión.',
+        icon: Icons.sync_problem_outlined,
+        subtitle: 'Comprueba tu conexión y vuelve a intentarlo.',
         children: [
           FilledButton(
             onPressed: controller.restoreSession,

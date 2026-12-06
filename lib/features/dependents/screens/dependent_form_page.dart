@@ -28,6 +28,7 @@ class _DependentFormPageState extends State<DependentFormPage>
   late final _age = TextEditingController(
     text: widget.profile?.age?.toString(),
   );
+  bool _dirty = false;
 
   @override
   void dispose() {
@@ -67,8 +68,9 @@ class _DependentFormPageState extends State<DependentFormPage>
   Widget build(BuildContext context) {
     final adding = widget.profile == null;
     final colors = Theme.of(context).colorScheme;
-    return PopScope(
-      canPop: !busy,
+    return WorkspaceEdits(
+      dirty: _dirty,
+      busy: busy,
       child: WorkspacePage(
         title: adding ? 'Agregar persona' : 'Editar perfil',
         maxWidth: 540,
@@ -93,6 +95,7 @@ class _DependentFormPageState extends State<DependentFormPage>
                   maxLength: DependentProfile.maxNameLength,
                   decoration: workspaceField('Nombre'),
                   validator: DependentProfile.validateName,
+                  onChanged: (_) => setState(() => _dirty = true),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -101,6 +104,7 @@ class _DependentFormPageState extends State<DependentFormPage>
                   keyboardType: TextInputType.number,
                   decoration: workspaceField('Edad (opcional)'),
                   validator: DependentProfile.validateAge,
+                  onChanged: (_) => setState(() => _dirty = true),
                 ),
               ],
             ),
@@ -115,7 +119,7 @@ class _DependentFormPageState extends State<DependentFormPage>
                 const SizedBox(width: 12),
                 const Expanded(
                   child: Text(
-                    'Tú administras este perfil. Solo tú puedes consultar su edad.',
+                    'La edad es privada. Puedes decidir si la compartes con quien le regala desde Gustos y privacidad.',
                   ),
                 ),
               ],

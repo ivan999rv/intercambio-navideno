@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import '../../auth/models/auth_failure.dart';
 import '../../auth/services/firebase_auth_service.dart';
 import '../../groups/repositories/workspace_repository.dart';
+import '../../profiles/personal_details.dart';
 import '../models/draw_result.dart';
 import '../models/exchange_participation.dart';
 import 'draw_results_repository.dart';
@@ -77,13 +78,24 @@ class FunctionsDrawResultsRepository implements DrawResultsRepository {
   }
 
   @override
+  Future<List<DrawGiver>> myGifts(String groupId, String exchangeId) async {
+    final data = await _call('getMyDrawGifts', groupId, exchangeId);
+    return (data['gifts'] as List)
+        .cast<Map>()
+        .map((row) => (id: row['id'] as String, name: row['name'] as String))
+        .toList();
+  }
+
+  @override
   Future<PersonalDrawResult> personalResult(
     String groupId,
     String exchangeId,
-    String giverId,
-  ) async {
+    String giverId, {
+    bool includeProfile = false,
+  }) async {
     final data = await _call('getMyDrawResult', groupId, exchangeId, {
       'giverId': giverId,
+      if (includeProfile) 'includeProfile': true,
     });
     final notes = data['notes'] as Map?;
     return PersonalDrawResult(
@@ -93,13 +105,10 @@ class FunctionsDrawResultsRepository implements DrawResultsRepository {
         isUtc: true,
       ),
       budgetCents: (data['budgetCents'] as num?)?.toInt(),
-      notes: notes == null
-          ? null
-          : GiftPreferences(
-              likes: notes['likes'] as String,
-              preferences: notes['preferences'] as String,
-              ideas: notes['ideas'] as String,
-            ),
+      notes: notes == null ? null : GiftPreferences.fromMap(notes),
+      profile: data['profile'] is Map
+          ? PersonalDetails.fromMap({'values': data['profile']})
+          : null,
     );
   }
 
@@ -116,11 +125,11 @@ class FunctionsDrawResultsRepository implements DrawResultsRepository {
   Future<List<RevealedAssignment>> reveal(
     String groupId,
     String exchangeId, {
-    String? giverId,
+    required String giverId,
   }) async {
     final data = await _call('revealDraw', groupId, exchangeId, {
-      'scope': giverId == null ? 'all' : 'individual',
-      'giverId': ?giverId,
+      'scope': 'individual',
+      'giverId': giverId,
     });
     return (data['assignments'] as List)
         .cast<Map>()

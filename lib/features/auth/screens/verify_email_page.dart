@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
 import '../controllers/auth_controller.dart';
 import '../widgets/auth_form_frame.dart';
 import '../widgets/auth_link.dart';
@@ -16,20 +17,26 @@ class VerifyEmailPage extends StatelessWidget {
     final remaining = controller.resendSeconds;
     return AuthFormFrame(
       title: 'Verifica tu correo',
+      icon: Icons.mark_email_unread_outlined,
+      subtitle: controller.verificationSent
+          ? 'Enviamos un enlace de verificación a:'
+          : 'Busca el enlace de verificación en tu correo:',
       children: [
-        Text(
-          controller.verificationSent
-              ? 'Enviamos un enlace de verificación a:'
-              : 'Busca el enlace de verificación en tu correo:',
-          textAlign: TextAlign.center,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: TocoPalette.goldSoft,
+            borderRadius: BorderRadius.circular(TocoRadius.control),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(TocoSpace.md),
+            child: SelectableText(
+              controller.user!.email,
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(color: TocoPalette.goldInk),
+            ),
+          ),
         ),
-        const SizedBox(height: 8),
-        SelectableText(
-          controller.user!.email,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 20),
+        const SizedBox(height: TocoSpace.xl),
         AuthNotices(message: controller.message, busy: busy),
         FilledButton(
           onPressed: busy ? null : controller.checkVerification,

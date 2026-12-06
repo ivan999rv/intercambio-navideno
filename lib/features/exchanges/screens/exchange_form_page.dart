@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/theme/toco_theme.dart';
+import '../../../shared/widgets/toco_feedback.dart';
+import '../../../shared/widgets/toco_layout.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../groups/repositories/workspace_repository.dart';
 import '../models/exchange_budget.dart';
@@ -10,6 +13,7 @@ class ExchangeFormPage extends StatefulWidget {
     required this.repository,
     required this.groupId,
     required this.creatorUid,
+    this.groupName,
     this.existing,
     super.key,
   });
@@ -17,6 +21,7 @@ class ExchangeFormPage extends StatefulWidget {
   final WorkspaceRepository repository;
   final String groupId;
   final String creatorUid;
+  final String? groupName;
   final GiftExchange? existing;
 
   @override
@@ -123,47 +128,95 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            NameDescriptionFields(
-              name: _name,
-              description: _description,
-              nameLabel: 'Nombre del intercambio',
-            ),
-            const Text('Fecha de entrega de regalos'),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: busy ? null : _pickDate,
-              icon: const Icon(Icons.calendar_month_outlined),
-              label: Text(
-                _date == null
+            _section(Icons.card_giftcard_outlined, 'Datos del intercambio', [
+              if (widget.groupName case final group?) ...[
+                Text('Grupo: $group'),
+                const SizedBox(height: TocoSpace.sm),
+              ],
+              NameDescriptionFields(
+                name: _name,
+                description: _description,
+                nameLabel: 'Nombre del intercambio',
+                externalLabels: true,
+              ),
+            ]),
+            _section(Icons.event_outlined, 'Fecha de entrega de regalos', [
+              TocoActionButton(
+                icon: Icons.calendar_month_outlined,
+                onPressed: busy ? null : _pickDate,
+                label: _date == null
                     ? 'Elegir fecha'
                     : MaterialLocalizations.of(context).formatFullDate(_date!),
               ),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 52)),
-            ),
-            if (_dateRequired)
-              const WorkspaceNotice(
-                message: 'Elige una fecha para el intercambio.',
+              if (_dateRequired)
+                const WorkspaceNotice(
+                  message: 'Elige una fecha para el intercambio.',
+                ),
+            ]),
+            _section(Icons.payments_outlined, 'Presupuesto en MXN (opcional)', [
+              Semantics(
+                label: 'Presupuesto en pesos mexicanos',
+                child: TextFormField(
+                  controller: _budget,
+                  decoration: const InputDecoration(prefixText: r'$ '),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  validator: _validateBudget,
+                ),
               ),
-            const SizedBox(height: 20),
-            TextFormField(
-              controller: _budget,
-              decoration: workspaceField('Presupuesto en MXN (opcional)'),
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+              const SizedBox(height: TocoSpace.xs),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _budget,
+                builder: (context, value, _) {
+                  final error = _validateBudget(value.text);
+                  return Text(
+                    error == null
+                        ? ExchangeBudget.label(ExchangeBudget.parse(value.text))
+                        : 'Introduce un importe válido en MXN.',
+                  );
+                },
               ),
-              validator: _validateBudget,
-            ),
+            ]),
           ],
         ),
       ),
+      _section(Icons.checklist_outlined, 'Resumen de configuración', [
+        Text(
+          _date == null
+              ? 'Falta elegir la fecha de entrega.'
+              : 'Fecha de entrega seleccionada.',
+        ),
+        const SizedBox(height: TocoSpace.xs),
+        Text(
+          widget.existing == null
+              ? 'Después de guardar el borrador, selecciona participantes y agrega restricciones si las necesitas.'
+              : 'Revisa los participantes y las restricciones en el detalle del intercambio.',
+        ),
+      ]),
       WorkspaceNotice(message: failure, busy: busy),
       const SizedBox(height: 20),
-      FilledButton(
+      TocoActionButton(
+        primary: true,
+        icon: Icons.check,
         onPressed: busy ? null : _submit,
-        child: Text(
-          widget.existing == null ? 'Guardar borrador' : 'Guardar cambios',
-        ),
+        label: widget.existing == null ? 'Guardar borrador' : 'Guardar cambios',
       ),
     ],
   );
+
+  Widget _section(IconData icon, String title, List<Widget> children) =>
+      WorkspaceCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TocoItemHeading(
+              leading: TocoIconBadge(icon: icon, size: 36),
+              title: title,
+            ),
+            const SizedBox(height: TocoSpace.sm),
+            ...children,
+          ],
+        ),
+      );
 }
