@@ -64,6 +64,8 @@ AuthController createAuthController() => AuthController(
 WorkspaceRepository? createWorkspaceRepository() => useFirebaseEmulators
     ? FirestoreWorkspaceRepository(
         FirebaseFirestore.instance,
+        FirebaseFunctions.instance,
+        FirebaseAuth.instance,
         inclusion: FirestoreInclusionRepository(
           FirebaseFirestore.instance,
           FirebaseFunctions.instance,
@@ -72,7 +74,6 @@ WorkspaceRepository? createWorkspaceRepository() => useFirebaseEmulators
         drawResults: FunctionsDrawResultsRepository(
           FirebaseFunctions.instance,
           FirebaseAuth.instance,
-          useEmulators: useFirebaseEmulators,
         ),
       )
     : null;

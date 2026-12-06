@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/toco_theme.dart';
@@ -20,6 +22,8 @@ import '../repositories/workspace_repository.dart';
 import '../widgets/group_role_badge.dart';
 import 'group_form_page.dart';
 
+enum _MemberAction { promote, demote, grant, revoke }
+
 class GroupDetailsPage extends StatefulWidget {
   const GroupDetailsPage({
     required this.repository,
@@ -41,7 +45,30 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
   late Future<(GroupDetails, List<GiftExchange>)> _details = _load();
   late Future<AsyncSnapshot<List<LinkedParticipant>>> _directory =
       _loadDirectory();
-  late var _pending = widget.repository.inclusion?.watchPending(widget.groupId);
+  late final _pending = widget.repository.inclusion?.watchPending(
+    widget.groupId,
+  );
+  late final _access = widget.repository.watchGroupAccess(
+    widget.groupId,
+    widget.user.uid,
+  );
+  StreamSubscription<void>? _updates;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.repository case final LiveWorkspaceRepository live) {
+      _updates = live.watchGroupChanges(widget.groupId).listen((_) {
+        if (mounted && !busy) _reload();
+      }, onError: (Object _) {});
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_updates?.cancel());
+    super.dispose();
+  }
 
   Future<(GroupDetails, List<GiftExchange>)> _load() async {
     final detail = await widget.repository.groupDetails(
@@ -67,7 +94,6 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
     setState(() {
       _details = next;
       _directory = _loadDirectory();
-      _pending = widget.repository.inclusion?.watchPending(widget.groupId);
     });
   }
 
@@ -185,23 +211,94 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
     });
   }
 
+  Future<void> _confirmAccess(GroupMember member, _MemberAction action) async {
+    final (title, message) = switch (action) {
+      _MemberAction.promote => (
+        'Designar administrador',
+        '¿Permitir a ${member.displayName} administrar este grupo y sus intercambios?',
+      ),
+      _MemberAction.demote => (
+        'Retirar administración',
+        '${member.displayName} seguirá como integrante. También perderá su permiso de consulta de asignaciones si lo tiene.',
+      ),
+      _MemberAction.grant => (
+        'Autorizar consulta de asignaciones',
+        '${member.displayName} podrá consultar quién le regala a quién después de verificar su identidad.',
+      ),
+      _MemberAction.revoke => (
+        'Retirar consulta de asignaciones',
+        '${member.displayName} conservará su rol de administrador. Ya no podrá consultar las asignaciones del grupo.',
+      ),
+    };
+    final confirmed = await showDialog<bool>(
+      context: context,
+      useRootNavigator: false,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await act(() async {
+      switch (action) {
+        case _MemberAction.promote:
+        case _MemberAction.demote:
+          await widget.repository.changeRole(
+            widget.groupId,
+            member.uid,
+            action == _MemberAction.promote
+                ? GroupRole.admin
+                : GroupRole.member,
+          );
+        case _MemberAction.grant:
+        case _MemberAction.revoke:
+          await widget.repository.changeDrawPermission(
+            widget.groupId,
+            member.uid,
+            action == _MemberAction.grant,
+          );
+      }
+      if (mounted) _reload();
+    });
+  }
+
   Widget? _memberAction(GroupMember member, GroupRole viewer) {
     if (viewer != GroupRole.owner || member.role == GroupRole.owner) {
       return null;
     }
-    return WorkspaceMenu<GroupRole>(
-      label: 'Cambiar rol de ${member.displayName}',
+    final admin = member.role == GroupRole.admin;
+    return WorkspaceMenu<_MemberAction>(
+      label: 'Administrar permisos de ${member.displayName}',
       enabled: !busy,
-      onSelected: (role) => act(() async {
-        await widget.repository.changeRole(widget.groupId, member.uid, role);
-        if (mounted) _reload();
-      }),
+      onSelected: (action) => _confirmAccess(member, action),
       itemBuilder: (context) => [
-        for (final role in [GroupRole.member, GroupRole.admin])
+        PopupMenuItem(
+          value: admin ? _MemberAction.demote : _MemberAction.promote,
+          child: Text(
+            admin ? 'Retirar administración' : 'Designar administrador',
+          ),
+        ),
+        if (admin)
           PopupMenuItem(
-            value: role,
-            enabled: member.role != role,
-            child: Text(role.label),
+            value: member.canRevealDraw
+                ? _MemberAction.revoke
+                : _MemberAction.grant,
+            child: Text(
+              member.canRevealDraw
+                  ? 'Retirar consulta de asignaciones'
+                  : 'Autorizar consulta de asignaciones',
+            ),
           ),
       ],
     );
@@ -246,7 +343,14 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
             spacing: TocoSpace.md,
             runSpacing: TocoSpace.sm,
             children: [
-              GroupRoleBadge(detail.role, ownRole: true),
+              StreamBuilder<GroupAccess?>(
+                stream: _access,
+                builder: (context, access) => GroupRoleBadge(
+                  access.data?.role ?? detail.role,
+                  ownRole: true,
+                  canRevealDraw: access.data?.canRevealDraw == true,
+                ),
+              ),
               if (total != null)
                 TocoStatusBadge(
                   total == 1 ? '1 persona activa' : '$total personas activas',
@@ -387,15 +491,6 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
           ExchangeCard(
             exchange: exchange,
             onOpen: busy ? null : () => _openExchange(exchange),
-            onAdvance: role.canManage && exchange.status.next != null && !busy
-                ? () => act(() async {
-                    await widget.repository.advanceExchange(
-                      widget.groupId,
-                      exchange,
-                    );
-                    if (mounted) _reload();
-                  })
-                : null,
           ),
       ],
       if (role != GroupRole.owner)
@@ -425,7 +520,8 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
             ),
           ],
           children: [
-            if (snapshot.connectionState != ConnectionState.done)
+            if (snapshot.connectionState != ConnectionState.done &&
+                !snapshot.hasData)
               const WorkspaceNotice(busy: true)
             else if (snapshot.hasError)
               WorkspaceNotice(

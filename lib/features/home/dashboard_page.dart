@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_config.dart';
@@ -6,9 +8,13 @@ import '../../shared/widgets/toco_feedback.dart';
 import '../../shared/widgets/workspace_widgets.dart';
 import '../auth/controllers/auth_controller.dart';
 import '../dependents/screens/family_section.dart';
+import '../dependents/repositories/dependents_repository.dart';
 import '../exchanges/models/gift_exchange.dart';
+import '../exchanges/models/draw_result.dart';
+import '../exchanges/screens/personal_draw_page.dart';
 import '../exchanges/screens/exchange_details_page.dart';
 import '../exchanges/widgets/exchange_card.dart';
+import '../exchanges/widgets/secret_paper_access.dart';
 import '../groups/models/family_group.dart';
 import '../groups/repositories/workspace_repository.dart';
 import '../groups/screens/group_details_page.dart';
@@ -44,8 +50,68 @@ class _DashboardPageState extends State<DashboardPage> {
     Icons.person_rounded,
   ];
   int _selected = 0;
-  final _roles = <String, Future<GroupRole?>>{};
+  StreamSubscription<Object?>? _dependentChanges;
+  final _roles = <String, Stream<GroupRole?>>{};
+  final _paperLists = <(String, String), Future<List<DrawGiver>>>{};
   late Future<(List<FamilyGroup>, List<UpcomingExchange>)>? _data = _load();
+  StreamSubscription<(List<FamilyGroup>, List<UpcomingExchange>)>?
+  _subscription;
+  AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> _liveSnapshot =
+      const AsyncSnapshot.waiting();
+
+  LiveWorkspaceRepository? get _live => switch (widget.repository) {
+    final LiveWorkspaceRepository repository => repository,
+    _ => null,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  void _listen() {
+    final uid = widget.controller.user?.uid;
+    final live = _live;
+    if (uid == null || live == null) return;
+    _subscription = live
+        .watchOverview(uid)
+        .listen(
+          (value) {
+            if (!mounted) return;
+            setState(() {
+              final keys = {
+                for (final item in value.$2)
+                  if (item.exchange.status.isDrawn)
+                    (item.groupId, item.exchange.id),
+              };
+              _paperLists.removeWhere((key, _) => !keys.contains(key));
+              _liveSnapshot = AsyncSnapshot.withData(
+                ConnectionState.active,
+                value,
+              );
+            });
+          },
+          onError: (Object error, StackTrace stack) {
+            if (mounted) {
+              setState(
+                () => _liveSnapshot = AsyncSnapshot.withError(
+                  ConnectionState.active,
+                  error,
+                  stack,
+                ),
+              );
+            }
+          },
+        );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_subscription?.cancel());
+    unawaited(_dependentChanges?.cancel());
+    super.dispose();
+  }
 
   Future<(List<FamilyGroup>, List<UpcomingExchange>)>? _load() {
     final repository = widget.repository;
@@ -73,14 +139,39 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   void _refresh() {
+    if (_live != null) {
+      unawaited(_subscription?.cancel());
+      setState(_paperLists.clear);
+      _listen();
+      return;
+    }
     final next = _load();
     setState(() {
       _roles.clear();
+      _paperLists.clear();
       _data = next;
     });
   }
 
-  void _select(int index) => setState(() => _selected = index);
+  void _select(int index) {
+    if (_selected == index) return;
+    unawaited(_dependentChanges?.cancel());
+    _dependentChanges = null;
+    setState(() {
+      _selected = index;
+      if (index == 1) _paperLists.clear();
+    });
+    final uid = widget.controller.user?.uid;
+    final profiles = switch (widget.repository?.dependents) {
+      final LiveDependentsRepository repository => repository,
+      _ => null,
+    };
+    if (index == 1 && uid != null && profiles != null) {
+      _dependentChanges = profiles.watchDependents(uid).skip(1).listen((_) {
+        if (mounted) setState(_paperLists.clear);
+      }, onError: (Object _) {});
+    }
+  }
 
   Future<void> _openDependents() async {
     final workspace = widget.repository;
@@ -167,7 +258,7 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
       ),
     );
-    if (mounted) _refresh();
+    if (mounted && _live == null) _refresh();
   }
 
   Future<void> _create() async {
@@ -270,11 +361,16 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
   );
 
-  Future<GroupRole?> _groupRole(String id) => _roles.putIfAbsent(id, () async {
+  Stream<GroupRole?> _groupRole(String id) => _roles.putIfAbsent(id, () {
     final uid = widget.controller.user?.uid;
     final repository = widget.repository;
-    if (uid == null || repository == null) return null;
-    return (await repository.groupDetails(id, uid)).role;
+    if (uid == null || repository == null) return Stream.value(null);
+    return Stream<GroupRole?>.multi((sink) {
+      final subscription = repository
+          .watchGroupAccess(id, uid)
+          .listen((access) => sink.add(access?.role), onError: sink.addError);
+      sink.onCancel = subscription.cancel;
+    });
   });
 
   Widget _groupHeading(int count) => _DashboardSectionTitle(
@@ -322,7 +418,7 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
       ),
     );
-    if (mounted) _refresh();
+    if (mounted && _live == null) _refresh();
   }
 
   Widget _refreshButton() => TextButton.icon(
@@ -346,8 +442,7 @@ class _DashboardPageState extends State<DashboardPage> {
         .where(
           (item) =>
               !item.exchange.date.isBefore(today) &&
-              item.exchange.status != ExchangeStatus.draft &&
-              item.exchange.status != ExchangeStatus.finished &&
+              item.exchange.status != ExchangeStatus.deleting &&
               item.exchange.status != ExchangeStatus.canceled,
         )
         .take(3);
@@ -407,12 +502,13 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget? _dataNotice(
     AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> snapshot,
   ) {
-    if (_data == null) {
+    if (_live == null && _data == null) {
       return const WorkspaceNotice(
         message: 'Los grupos e intercambios están disponibles en el entorno local de pruebas.',
       );
     }
-    if (snapshot.connectionState != ConnectionState.done) {
+    if (snapshot.connectionState == ConnectionState.waiting &&
+        !snapshot.hasData) {
       return const WorkspaceNotice(busy: true);
     }
     if (snapshot.hasError) {
@@ -493,18 +589,53 @@ class _DashboardPageState extends State<DashboardPage> {
               message:
                   'Los intercambios aparecen cuando se crean en tus grupos.',
             ),
-          for (final item in snapshot.data!.$2)
-            ExchangeCard(
-              exchange: item.exchange,
-              groupName: item.groupName,
-              onOpen: () => _openExchange(item),
-            ),
+          for (final item in snapshot.data!.$2) _exchangeEntry(item),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: _refreshButton(),
           ),
         ],
       ],
+    );
+  }
+
+  Widget _exchangeEntry(UpcomingExchange item) {
+    Widget card([Widget? papers]) => ExchangeCard(
+      key: ValueKey((item.groupId, item.exchange.id)),
+      exchange: item.exchange,
+      groupName: item.groupName,
+      onOpen: () => _openExchange(item),
+      paperAccess: papers,
+    );
+    final repository = widget.repository?.drawResults;
+    if (!item.exchange.status.isDrawn || repository == null) return card();
+    final future = _paperLists.putIfAbsent((
+      item.groupId,
+      item.exchange.id,
+    ), () => repository.myGifts(item.groupId, item.exchange.id));
+    return FutureBuilder<List<DrawGiver>>(
+      key: ValueKey((item.groupId, item.exchange.id)),
+      future: future,
+      builder: (context, snapshot) {
+        final givers = snapshot.data;
+        if (givers == null || givers.isEmpty) return card();
+        return card(
+          SecretPaperAccess(
+            givers: givers,
+            onOpen: (giver) => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => PersonalDrawPage(
+                  repository: repository,
+                  groupId: item.groupId,
+                  exchangeId: item.exchange.id,
+                  exchangeName: item.exchange.name,
+                  giver: giver,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -519,6 +650,11 @@ class _DashboardPageState extends State<DashboardPage> {
       );
     }
 
+    if (_live != null) {
+      return _selected == 0
+          ? _overview(_liveSnapshot)
+          : _exchangeList(_liveSnapshot);
+    }
     return FutureBuilder<(List<FamilyGroup>, List<UpcomingExchange>)>(
       future: _data,
       builder: (context, snapshot) =>

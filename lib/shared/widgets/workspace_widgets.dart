@@ -221,7 +221,18 @@ class WorkspaceHeading extends StatelessWidget {
     padding: const EdgeInsets.only(top: TocoSpace.xl, bottom: TocoSpace.md),
     child: Semantics(
       header: true,
-      child: Text(text, style: Theme.of(context).textTheme.headlineSmall),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final theme = Theme.of(context).textTheme;
+          final compact =
+              constraints.maxWidth < 300 &&
+              MediaQuery.textScalerOf(context).scale(16) > 24;
+          return Text(
+            text,
+            style: compact ? theme.titleLarge : theme.headlineSmall,
+          );
+        },
+      ),
     ),
   );
 }

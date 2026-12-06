@@ -9,9 +9,10 @@ import '../../profiles/personal_profiles_repository.dart';
 import '../models/family_group.dart';
 
 class WorkspaceFailure implements Exception {
-  const WorkspaceFailure(this.message);
+  const WorkspaceFailure(this.message, {this.code, this.reason});
 
   final String message;
+  final String? code, reason;
 }
 
 abstract interface class WorkspaceRepository {
@@ -23,9 +24,11 @@ abstract interface class WorkspaceRepository {
 
   Future<List<FamilyGroup>> listGroups(String uid);
   Future<GroupDetails> groupDetails(String groupId, String uid);
+  Stream<GroupAccess?> watchGroupAccess(String groupId, String uid);
   Future<String> createGroup(AuthUser user, String name, String description);
   Future<void> editGroup(String groupId, String name, String description);
   Future<void> changeRole(String groupId, String uid, GroupRole role);
+  Future<void> changeDrawPermission(String groupId, String uid, bool granted);
   Future<void> leaveGroup(String groupId, String uid);
 
   Future<List<GroupInvitation>> listInvitations(String groupId);
@@ -44,7 +47,7 @@ abstract interface class WorkspaceRepository {
     DateTime date,
     int? budgetCents,
   );
-  Future<void> advanceExchange(String groupId, GiftExchange exchange);
+
   Future<void> editExchange(
     String groupId,
     String exchangeId,
@@ -54,4 +57,13 @@ abstract interface class WorkspaceRepository {
     int? budgetCents,
   );
   Future<void> cancelExchange(String groupId, String exchangeId);
+}
+
+abstract interface class LiveWorkspaceRepository {
+  Stream<(List<FamilyGroup>, List<UpcomingExchange>)> watchOverview(String uid);
+  Stream<List<GiftExchange>> watchExchanges(String groupId);
+  Stream<GiftExchange> watchExchange(String groupId, String exchangeId);
+  Stream<void> watchGroupChanges(String groupId);
+  Stream<void> watchRosterChanges(String groupId, String exchangeId);
+  Future<void> deleteExchange(String groupId, String exchangeId);
 }

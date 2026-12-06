@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/widgets/workspace_widgets.dart';
+import '../../profiles/personal_details.dart';
+import '../../profiles/profile_section_page.dart';
 import '../models/dependent_profile.dart';
 import '../repositories/dependents_repository.dart';
 import 'dependent_intro.dart';
@@ -24,16 +26,27 @@ class DependentFormPage extends StatefulWidget {
 class _DependentFormPageState extends State<DependentFormPage>
     with WorkspaceAction<DependentFormPage> {
   final _form = GlobalKey<FormState>();
-  late final _name = TextEditingController(text: widget.profile?.displayName);
-  late final _age = TextEditingController(
-    text: widget.profile?.age?.toString(),
-  );
+  late final _name = TextEditingController();
+  late final _age = TextEditingController();
   bool _dirty = false;
+  bool? _shareAge;
+  late Future<PersonalDetails> _details = _loadDetails();
+
+  Future<PersonalDetails> _loadDetails() {
+    final request = widget.repository.loadDependentDetails(
+      widget.uid,
+      widget.profile!.id,
+    );
+    request.ignore();
+    return request;
+  }
 
   @override
   void dispose() {
-    _name.dispose();
-    _age.dispose();
+    if (widget.profile == null) {
+      _name.dispose();
+      _age.dispose();
+    }
     super.dispose();
   }
 
@@ -42,46 +55,76 @@ class _DependentFormPageState extends State<DependentFormPage>
     final name = _name.text.trim();
     final age = int.tryParse(_age.text.trim());
     act(() async {
-      final profile = widget.profile;
-      final String message;
-      if (profile == null) {
-        await widget.repository.createDependent(widget.uid, name, age);
-        message = 'Persona registrada.';
-      } else {
-        final synchronized = await widget.repository.editDependent(
-          widget.uid,
-          profile.id,
-          name,
-          age,
-        );
-        message = synchronized
-            ? 'Perfil actualizado.'
-            : 'Perfil guardado. Usa Sincronizar vínculos en Grupos vinculados.';
-      }
+      await widget.repository.createDependent(
+        widget.uid,
+        name,
+        age,
+        shareAge: _shareAge,
+      );
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop(message);
+        Navigator.of(context).pop('Persona registrada.');
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final adding = widget.profile == null;
+    if (widget.profile case final profile?) {
+      return FutureBuilder<PersonalDetails>(
+        future: _details,
+        builder: (_, snapshot) {
+          if (snapshot.data case final details?) {
+            return ProfileSectionPage.forDependent(
+              profile: profile,
+              details: details,
+              saveDependent: (name, age, changes) async {
+                final synchronized = await widget.repository.editDependent(
+                  widget.uid,
+                  profile,
+                  name,
+                  age,
+                  changes: changes,
+                );
+                return synchronized
+                    ? 'Perfil actualizado.'
+                    : 'Perfil guardado. Usa Sincronizar vínculos en Grupos vinculados.';
+              },
+            );
+          }
+          return WorkspacePage(
+            title: 'Editar perfil de ${profile.displayName}',
+            wrapTitle: true,
+            children: [
+              if (snapshot.hasError)
+                WorkspaceNotice(
+                  message: workspaceMessage(snapshot.error!),
+                  onRetry: () => setState(() {
+                    _details = _loadDetails();
+                  }),
+                )
+              else
+                const WorkspaceNotice(busy: true),
+            ],
+          );
+        },
+      );
+    }
     final colors = Theme.of(context).colorScheme;
+    final validAge =
+        DependentProfile.validateAge(_age.text) == null &&
+        _age.text.trim().isNotEmpty;
     return WorkspaceEdits(
       dirty: _dirty,
       busy: busy,
       child: WorkspacePage(
-        title: adding ? 'Agregar persona' : 'Editar perfil',
+        title: 'Agregar persona',
         maxWidth: 540,
         wrapTitle: true,
         children: [
-          DependentIntro(
-            icon: adding ? Icons.person_add_outlined : Icons.edit_outlined,
-            heading: adding ? 'Que nadie se quede fuera' : 'Datos del perfil',
-            description: adding
-                ? 'Agrega a alguien sin cuenta propia. Podrás vincular su perfil a tus grupos cuando quieras.'
-                : 'Actualiza el nombre o la edad de la persona a tu cargo.',
+          const DependentIntro(
+            icon: Icons.person_add_outlined,
+            heading: 'Que nadie se quede fuera',
+            description: 'Agrega a alguien sin cuenta propia. Podrás vincular su perfil a tus grupos cuando quieras.',
           ),
           Form(
             key: _form,
@@ -109,6 +152,17 @@ class _DependentFormPageState extends State<DependentFormPage>
               ],
             ),
           ),
+          SwitchListTile(
+            title: const Text('Compartir edad'),
+            contentPadding: EdgeInsets.zero,
+            value: validAge && (_shareAge ?? true),
+            onChanged: busy || !validAge
+                ? null
+                : (value) => setState(() {
+                    _shareAge = value;
+                    _dirty = true;
+                  }),
+          ),
           const SizedBox(height: 12),
           WorkspaceCard(
             tint: colors.surfaceContainerLow,
@@ -119,7 +173,7 @@ class _DependentFormPageState extends State<DependentFormPage>
                 const SizedBox(width: 12),
                 const Expanded(
                   child: Text(
-                    'La edad es privada. Puedes decidir si la compartes con quien le regala desde Gustos y privacidad.',
+                    'La edad es opcional. Si la compartes, pueden verla quienes administran el intercambio y, tras el sorteo, quien le regala.',
                   ),
                 ),
               ],
@@ -128,7 +182,7 @@ class _DependentFormPageState extends State<DependentFormPage>
           WorkspaceNotice(message: failure, busy: busy),
           FilledButton(
             onPressed: busy ? null : _submit,
-            child: Text(adding ? 'Registrar persona' : 'Guardar perfil'),
+            child: const Text('Registrar persona'),
           ),
         ],
       ),

@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../../features/auth/models/auth_user.dart';
 import '../../features/dependents/repositories/firestore_dependents_repository.dart';
@@ -10,15 +14,22 @@ import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/invitations/models/group_invitation.dart';
 import '../../features/inclusion/inclusion_repository.dart';
 import '../../features/profiles/personal_profiles_repository.dart';
+import 'workspace_callable.dart';
 
-class FirestoreWorkspaceRepository implements WorkspaceRepository {
+class FirestoreWorkspaceRepository
+    implements WorkspaceRepository, LiveWorkspaceRepository {
   const FirestoreWorkspaceRepository(
-    this._db, {
+    this._db,
+    this._functions,
+    this._auth, {
     this.drawResults,
     this.inclusion,
   });
 
   final FirebaseFirestore _db;
+  final FirebaseFunctions _functions;
+  final FirebaseAuth _auth;
+  static const _server = GetOptions(source: Source.server);
 
   @override
   final DrawResultsRepository? drawResults;
@@ -59,6 +70,7 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
       snapshot.id,
       data['name'] as String,
       data['description'] as String,
+      ownerUid: data['ownerUid'] as String?,
     );
   }
 
@@ -87,21 +99,119 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
         .collection('members')
         .orderBy('displayName')
         .get(const GetOptions(source: Source.server));
-    final members = memberList.docs
-        .map(
-          (doc) => GroupMember(
-            doc.id,
-            doc['displayName'] as String,
-            GroupRole.values.byName(doc['role'] as String),
-          ),
-        )
-        .toList();
-    final own = members.where((member) => member.uid == uid).firstOrNull;
+    final own = memberList.docs.where((member) => member.id == uid).firstOrNull;
     if (own == null) {
       throw const WorkspaceFailure('Tu membresía ya no está activa.');
     }
-    return GroupDetails(_group(snapshot), members, own.role);
+    final role = GroupRole.values.byName(own['role'] as String);
+    final grants = group.collection('drawGrants');
+    final granted = role == GroupRole.owner
+        ? {
+            for (final doc in (await grants.get(_server)).docs)
+              doc.id: doc.data()['joinedAt'],
+          }
+        : <String, Object?>{};
+    final members = [
+      for (final doc in memberList.docs)
+        GroupMember(
+          doc.id,
+          doc['displayName'] as String,
+          GroupRole.values.byName(doc['role'] as String),
+          canRevealDraw:
+              doc['role'] == 'admin' && granted[doc.id] == doc['joinedAt'],
+        ),
+    ];
+    return GroupDetails(_group(snapshot), members, role);
   }
+
+  @override
+  Stream<GroupAccess?> watchGroupAccess(String groupId, String uid) =>
+      Stream<GroupAccess?>.multi((sink) {
+        final group = _groups.doc(groupId);
+        GroupRole? role;
+        Timestamp? joinedAt;
+        Timestamp? grantedAt;
+        bool signedIn = _auth.currentUser?.uid == uid;
+        StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? grant;
+
+        void emit() => sink.add(
+          !signedIn || role == null
+              ? null
+              : (
+                  role: role!,
+                  canRevealDraw:
+                      role == GroupRole.owner ||
+                      (role == GroupRole.admin &&
+                          joinedAt != null &&
+                          joinedAt == grantedAt),
+                ),
+        );
+
+        final session = _auth.authStateChanges().listen((user) {
+          signedIn = user?.uid == uid;
+          emit();
+        });
+        final member = group
+            .collection('members')
+            .doc(uid)
+            .snapshots(includeMetadataChanges: true)
+            .listen(
+              (doc) {
+                final data =
+                    doc.metadata.isFromCache || doc.metadata.hasPendingWrites
+                    ? null
+                    : doc.data();
+                final previousRole = role;
+                role = switch (data?['role']) {
+                  'owner' => GroupRole.owner,
+                  'admin' => GroupRole.admin,
+                  'member' => GroupRole.member,
+                  _ => null,
+                };
+                joinedAt = data?['joinedAt'] as Timestamp?;
+                if (role != previousRole) {
+                  final previousGrant = grant;
+                  grant = null;
+                  unawaited(previousGrant?.cancel());
+                  grantedAt = null;
+                }
+                if (role == GroupRole.admin && grant == null) {
+                  grant = group
+                      .collection('drawGrants')
+                      .doc(uid)
+                      .snapshots(includeMetadataChanges: true)
+                      .listen(
+                        (doc) {
+                          grantedAt =
+                              doc.metadata.isFromCache ||
+                                  doc.metadata.hasPendingWrites
+                              ? null
+                              : doc.data()?['joinedAt'] as Timestamp?;
+                          emit();
+                        },
+                        onError: (Object _) {
+                          grantedAt = null;
+                          emit();
+                        },
+                      );
+                }
+                emit();
+              },
+              onError: (Object _) {
+                role = null;
+                grantedAt = null;
+                final previousGrant = grant;
+                grant = null;
+                unawaited(previousGrant?.cancel());
+                emit();
+              },
+            );
+        sink.onCancel = () async {
+          await member.cancel();
+          await grant?.cancel();
+          await session.cancel();
+        };
+      }).distinct();
 
   @override
   Future<String> createGroup(
@@ -141,18 +251,33 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
       });
 
   @override
-  Future<void> changeRole(String groupId, String uid, GroupRole role) => _groups
-      .doc(groupId)
-      .collection('members')
-      .doc(uid)
-      .update({'role': role.name});
+  Future<void> changeRole(String groupId, String uid, GroupRole role) =>
+      _changeGroupAccess(groupId, uid, switch (role) {
+        GroupRole.admin => 'promote',
+        GroupRole.member => 'demote',
+        GroupRole.owner => throw const WorkspaceFailure(
+          'El propietario no se puede modificar.',
+        ),
+      });
 
   @override
-  Future<void> leaveGroup(String groupId, String uid) async {
-    final batch = _db.batch();
-    batch.delete(_groups.doc(groupId).collection('members').doc(uid));
-    batch.delete(_memberships(uid).doc(groupId));
-    await batch.commit();
+  Future<void> changeDrawPermission(String groupId, String uid, bool granted) =>
+      _changeGroupAccess(groupId, uid, granted ? 'grant' : 'revoke');
+
+  @override
+  Future<void> leaveGroup(String groupId, String uid) =>
+      _changeGroupAccess(groupId, uid, 'leave');
+
+  Future<void> _changeGroupAccess(
+    String groupId,
+    String uid,
+    String action,
+  ) async {
+    await callWorkspace(_functions, _auth, 'manageGroupAccess', {
+      'groupId': groupId,
+      'uid': uid,
+      'action': action,
+    });
   }
 
   GroupInvitation _invitation(DocumentSnapshot<Map<String, dynamic>> snapshot) {
@@ -281,7 +406,7 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
         .doc(exchangeId)
         .get(const GetOptions(source: Source.server));
     if (!doc.exists) {
-      throw const WorkspaceFailure('No encontramos ese intercambio.');
+      throw const WorkspaceFailure('El intercambio ya no está disponible.');
     }
     return _exchange(doc);
   }
@@ -303,7 +428,10 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
     final result = await query
         .orderBy('date')
         .get(const GetOptions(source: Source.server));
-    return result.docs.map(_exchange).toList();
+    return result.docs
+        .where((doc) => doc['status'] != 'deleting')
+        .map(_exchange)
+        .toList();
   }
 
   @override
@@ -324,23 +452,6 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
       'budgetCents': ?budgetCents,
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
-    });
-  }
-
-  @override
-  Future<void> advanceExchange(String groupId, GiftExchange exchange) async {
-    final next = exchange.status.next;
-    if (next == null) return;
-    final reference = _exchanges(groupId).doc(exchange.id);
-    await _db.runTransaction((tx) async {
-      final current = await tx.get(reference);
-      if (current.data()?['status'] != exchange.status.name) {
-        throw const WorkspaceFailure('El estado cambió. Actualiza el grupo.');
-      }
-      tx.update(reference, {
-        'status': next.name,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
     });
   }
 
@@ -372,7 +483,9 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
   ) => _db.runTransaction((tx) async {
     final reference = _exchanges(groupId).doc(exchangeId);
     final doc = await tx.get(reference);
-    if (!doc.exists || !_exchange(doc).status.isEditable) {
+    if (!doc.exists ||
+        doc.data()?['status'] == 'deleting' ||
+        !_exchange(doc).status.isEditable) {
       throw const WorkspaceFailure('El intercambio ya no admite cambios.');
     }
     tx.update(reference, {
@@ -380,4 +493,172 @@ class FirestoreWorkspaceRepository implements WorkspaceRepository {
       'updatedAt': FieldValue.serverTimestamp(),
     });
   });
+
+  @override
+  Stream<List<GiftExchange>> watchExchanges(String groupId) =>
+      _watchExchanges(groupId);
+
+  Stream<List<GiftExchange>> _watchExchanges(
+    String groupId, {
+    bool includePendingDeletions = false,
+  }) => _exchanges(groupId)
+      .orderBy('date')
+      .snapshots()
+      .map(
+        (snapshot) => snapshot.docs
+            .where(
+              (doc) => includePendingDeletions || doc['status'] != 'deleting',
+            )
+            .map(_exchange)
+            .toList(),
+      );
+
+  @override
+  Stream<GiftExchange> watchExchange(String groupId, String exchangeId) =>
+      _exchanges(groupId).doc(exchangeId).snapshots().map((doc) {
+        if (!doc.exists) {
+          throw const WorkspaceFailure('El intercambio ya no está disponible.');
+        }
+        return _exchange(doc);
+      });
+
+  @override
+  Stream<(List<FamilyGroup>, List<UpcomingExchange>)> watchOverview(
+    String uid,
+  ) => Stream.multi((sink) {
+    final groupData = <String, FamilyGroup>{};
+    final exchanges = <String, List<GiftExchange>>{};
+    final managers = <String, bool>{};
+    final listeners = <String, List<StreamSubscription<Object?>>>{};
+
+    void emit() {
+      if (!listeners.keys.every(
+        (id) => groupData.containsKey(id) && exchanges.containsKey(id),
+      )) {
+        return;
+      }
+      final groups = groupData.values.toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      final items = [
+        for (final group in groups)
+          for (final exchange in exchanges[group.id]!)
+            if (exchange.status != ExchangeStatus.deleting ||
+                managers[group.id] == true)
+              UpcomingExchange(group.id, group.name, exchange),
+      ]..sort((a, b) => a.exchange.date.compareTo(b.exchange.date));
+      sink.add((groups, items));
+    }
+
+    void clear(String id) {
+      final subscriptions = listeners.remove(id) ?? const [];
+      for (final subscription in subscriptions) {
+        unawaited(subscription.cancel());
+      }
+      groupData.remove(id);
+      exchanges.remove(id);
+      managers.remove(id);
+    }
+
+    final memberships = _memberships(uid).snapshots().listen((snapshot) {
+      final ids = snapshot.docs.map((doc) => doc.id).toSet();
+      for (final id in listeners.keys.toSet().difference(ids)) {
+        clear(id);
+      }
+      for (final id in ids.difference(listeners.keys.toSet())) {
+        void handleError(Object error, StackTrace stack) {
+          if (error is FirebaseException && error.code == 'permission-denied') {
+            clear(id);
+            emit();
+          } else {
+            sink.addError(error, stack);
+          }
+        }
+
+        listeners[id] = [
+          _groups.doc(id).snapshots().listen((doc) {
+            if (doc.exists) {
+              groupData[id] = _group(doc);
+              emit();
+            }
+          }, onError: handleError),
+          _groups
+              .doc(id)
+              .collection('members')
+              .doc(uid)
+              .snapshots(includeMetadataChanges: true)
+              .listen((doc) {
+                managers[id] =
+                    !doc.metadata.isFromCache &&
+                    ['owner', 'admin'].contains(doc.data()?['role']);
+                emit();
+              }, onError: handleError),
+          _watchExchanges(id, includePendingDeletions: true).listen((items) {
+            exchanges[id] = items;
+            emit();
+          }, onError: handleError),
+        ];
+      }
+      emit();
+    }, onError: sink.addError);
+    sink.onCancel = () async {
+      await memberships.cancel();
+      for (final id in listeners.keys.toList()) {
+        clear(id);
+      }
+    };
+  });
+
+  Stream<void> _watchChanges(List<Stream<Object?>> streams) =>
+      Stream.multi((sink) {
+        // Point-in-time loading supplies the initial data. Coalesce later snapshot changes.
+        Timer? pending;
+        final subscriptions = [
+          for (final stream in streams)
+            stream.skip(1).listen((_) {
+              pending?.cancel();
+              pending = Timer(
+                const Duration(milliseconds: 80),
+                () => sink.add(null),
+              );
+            }, onError: sink.addError),
+        ];
+        sink.onCancel = () async {
+          pending?.cancel();
+          await Future.wait(
+            subscriptions.map((subscription) => subscription.cancel()),
+          );
+        };
+      });
+
+  @override
+  Stream<void> watchGroupChanges(String groupId) {
+    final group = _groups.doc(groupId);
+    return _watchChanges([
+      group.snapshots(),
+      group.collection('members').snapshots(),
+      group.collection('linkedParticipants').snapshots(),
+      watchExchanges(groupId),
+    ]);
+  }
+
+  @override
+  Stream<void> watchRosterChanges(String groupId, String exchangeId) {
+    final group = _groups.doc(groupId);
+    return _watchChanges([
+      group.collection('members').snapshots(),
+      group.collection('linkedParticipants').snapshots(),
+      _exchanges(groupId)
+          .doc(exchangeId)
+          .collection('participants')
+          .snapshots(),
+    ]);
+  }
+
+  @override
+  Future<void> deleteExchange(String groupId, String exchangeId) async {
+    await callWorkspace(_functions, _auth, 'deleteExchange', {
+      'groupId': groupId,
+      'exchangeId': exchangeId,
+    }, timeout: const Duration(minutes: 4));
+  }
 }

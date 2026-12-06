@@ -48,6 +48,10 @@ function hasMatch(allowed: Uint8Array[]): boolean {
   return allowed.every((_, giver) => augment(giver, new Uint8Array(size)));
 }
 
+export function canMatchDraw(ids: string[], restrictions: Edge[]): boolean {
+  return hasMatch(allowedMatrix(ids, restrictions));
+}
+
 function countedPermutation(allowed: Uint8Array[], randomIndex: RandomIndex): number[] {
   const size = allowed.length;
   // 16! is below 2^48, so all counts and the uniform integer are exact.

@@ -153,8 +153,8 @@ class _DrawProgressPageState extends State<DrawProgressPage>
               const SizedBox(height: TocoSpace.lg),
               if (_completed && widget.ownGift != null)
                 TocoActionButton(
-                  icon: Icons.card_giftcard_outlined,
-                  label: 'Ver mi regalo',
+                  icon: Icons.mail_outline,
+                  label: 'Ver mi papelito',
                   primary: true,
                   onPressed: () => Navigator.of(context)
                       .push<void>(MaterialPageRoute(builder: widget.ownGift!)),

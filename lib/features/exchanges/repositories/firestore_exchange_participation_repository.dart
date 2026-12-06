@@ -4,6 +4,7 @@ import '../../dependents/repositories/dependents_repository.dart';
 import '../../groups/repositories/workspace_repository.dart';
 import '../models/draw_restriction.dart';
 import '../models/exchange_participation.dart';
+import '../services/restriction_mutation.dart';
 import 'exchange_participation_repository.dart';
 
 typedef _Candidate = ({ExchangeParticipant person, Timestamp sourceAt});
@@ -101,8 +102,18 @@ class FirestoreExchangeParticipationRepository
   Future<Set<DrawRestriction>> listRestrictions(
     String groupId,
     String exchangeId,
-  ) async {
+  ) => _readRestrictions(groupId, exchangeId);
+
+  Future<Set<DrawRestriction>> _readRestrictions(
+    String groupId,
+    String exchangeId, {
+    bool committedOnly = false,
+  }) async {
     final result = await _restrictions(groupId, exchangeId).get(_server);
+    if (committedOnly &&
+        (result.metadata.hasPendingWrites || result.metadata.isFromCache)) {
+      throw const WorkspaceFailure('La lista aún tiene cambios pendientes.');
+    }
     return {
       for (final doc in result.docs)
         (
@@ -117,17 +128,61 @@ class FirestoreExchangeParticipationRepository
     String groupId,
     String exchangeId,
     Set<DrawRestriction> restrictions,
-  ) async {
+  ) => replaceRestrictions(groupId, exchangeId, remove: {}, add: restrictions);
+
+  @override
+  Future<void> replaceRestrictions(
+    String groupId,
+    String exchangeId, {
+    required Set<DrawRestriction> remove,
+    required Set<DrawRestriction> add,
+  }) async {
     final collection = _restrictions(groupId, exchangeId);
-    final batch = _db.batch();
-    for (final restriction in restrictions) {
-      batch.set(collection.doc(restriction.documentId), {
-        'giverId': restriction.giverId,
-        'recipientId': restriction.recipientId,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-    }
-    await batch.commit();
+    final removed = remove.difference(add);
+    final added = add.difference(remove);
+    if (removed.isEmpty && added.isEmpty) return;
+    var prepared = false;
+    await completeRestrictionMutation(
+      added: added,
+      removed: removed,
+      writesWerePrepared: () => prepared,
+      loadCommitted: () =>
+          _readRestrictions(groupId, exchangeId, committedOnly: true),
+      mutate: () async {
+        await _db.runTransaction<bool>((tx) async {
+          final found = await Future.wait([
+            for (final edge in {...removed, ...added})
+              tx.get(collection.doc(edge.documentId)),
+          ]);
+          final existing = found
+              .where((doc) => doc.exists)
+              .map((doc) => doc.id)
+              .toSet();
+          if (added.every((edge) => existing.contains(edge.documentId)) &&
+              !removed.any((edge) => existing.contains(edge.documentId))) {
+            return true; // The requested state already exists.
+          }
+          if (!removed.every((edge) => existing.contains(edge.documentId)) ||
+              added.any((edge) => existing.contains(edge.documentId))) {
+            throw const WorkspaceFailure(
+              'Las restricciones cambiaron. Revisa la lista e inténtalo de nuevo.',
+            );
+          }
+          for (final edge in removed) {
+            tx.delete(collection.doc(edge.documentId));
+          }
+          for (final edge in added) {
+            tx.set(collection.doc(edge.documentId), {
+              'giverId': edge.giverId,
+              'recipientId': edge.recipientId,
+              'createdAt': FieldValue.serverTimestamp(),
+            });
+          }
+          prepared = true;
+          return true;
+        });
+      },
+    );
   }
 
   @override

@@ -190,7 +190,7 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
         const SizedBox(height: TocoSpace.xs),
         Text(
           widget.existing == null
-              ? 'Después de guardar el borrador, selecciona participantes y agrega restricciones si las necesitas.'
+              ? 'Después de guardar el intercambio, selecciona participantes y agrega restricciones si las necesitas.'
               : 'Revisa los participantes y las restricciones en el detalle del intercambio.',
         ),
       ]),
@@ -200,7 +200,9 @@ class _ExchangeFormPageState extends State<ExchangeFormPage>
         primary: true,
         icon: Icons.check,
         onPressed: busy ? null : _submit,
-        label: widget.existing == null ? 'Guardar borrador' : 'Guardar cambios',
+        label: widget.existing == null
+            ? 'Guardar intercambio'
+            : 'Guardar cambios',
       ),
     ],
   );

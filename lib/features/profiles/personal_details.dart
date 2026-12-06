@@ -26,7 +26,24 @@ enum ProfileField {
   const ProfileField(this.label, this.section, [this.limit = 500]);
   final String label;
   final ProfileSection section;
+  bool get sharesByDefault => this != shoeSystem;
   final int limit;
+
+  bool canShare(Object? value, {String? shoeMeasure}) {
+    if (this == age) return value is int && value >= 0 && value <= 120;
+    if (value is! String ||
+        value.trim().isEmpty ||
+        value.runes.length > limit) {
+      return false;
+    }
+    return switch (this) {
+      avatar => ProfileAvatar.values.any((choice) => choice.name == value),
+      shoeSize => shoeSystems.contains(shoeMeasure),
+      colors => RegExp(r'^#[0-9A-F]{6}(,#[0-9A-F]{6}){0,5}$').hasMatch(value),
+      shoeSystem => false,
+      _ => true,
+    };
+  }
 }
 
 enum ProfileAvatar {
@@ -47,12 +64,27 @@ enum ProfileAvatar {
 const shoeSystems = ['MX', 'US', 'EU', 'UK', 'cm'];
 
 class PersonalDetails {
-  const PersonalDetails({this.values = const {}, this.shared = const {}});
+  const PersonalDetails({
+    this.values = const {},
+    this.shared = const {},
+    this.visibilitySet = const {},
+  });
 
   factory PersonalDetails.fromMap(Map<Object?, Object?>? document) {
     final values = document?['values'];
     final shared = document?['shared'];
+    final visibility = document?['visibilitySet'];
     return PersonalDetails(
+      visibilitySet: {
+        if (visibility is List)
+          for (final field in ProfileField.values)
+            if (visibility.contains(field.name)) field,
+        if (document != null && visibility is! List)
+          for (final field in ProfileField.values)
+            if (field.sharesByDefault &&
+                !(shared is List && shared.contains(field.name)))
+              field,
+      },
       values: {
         if (values is Map)
           for (final field in ProfileField.values)
@@ -69,7 +101,17 @@ class PersonalDetails {
   }
 
   final Map<ProfileField, Object> values;
-  final Set<ProfileField> shared;
+  final Set<ProfileField> shared, visibilitySet;
+
+  bool mayStartSharing(ProfileField field, {bool hadExternalValue = false}) =>
+      field.sharesByDefault &&
+      !visibilitySet.contains(field) &&
+      !values.containsKey(field) &&
+      !hadExternalValue;
+
+  bool sharesInEditor(ProfileField field, {bool hadExternalValue = false}) =>
+      shared.contains(field) ||
+      mayStartSharing(field, hadExternalValue: hadExternalValue);
 
   String text(ProfileField field) => values[field]?.toString() ?? '';
   ProfileAvatar get avatar => ProfileAvatar.values.firstWhere(
@@ -87,6 +129,25 @@ class PersonalDetails {
         updated.remove(entry.key);
       }
     }
+    final choices = {
+      ...visibilitySet,
+      for (final field in values.keys)
+        if (field.sharesByDefault && !shared.contains(field)) field,
+      ...changes.visibility.keys,
+    };
+    for (final entry in changes.values.entries) {
+      if (entry.value == null && !visibilitySet.contains(entry.key)) {
+        access.remove(entry.key);
+      }
+      if (!changes.visibility.containsKey(entry.key) &&
+          mayStartSharing(entry.key) &&
+          entry.key.canShare(
+            entry.value,
+            shoeMeasure: updated[ProfileField.shoeSystem] as String?,
+          )) {
+        access.add(entry.key);
+      }
+    }
     for (final entry in changes.visibility.entries) {
       if (entry.value) {
         access.add(entry.key);
@@ -94,8 +155,55 @@ class PersonalDetails {
         access.remove(entry.key);
       }
     }
-    return PersonalDetails(values: updated, shared: access);
+    return PersonalDetails(
+      values: updated,
+      shared: access,
+      visibilitySet: choices,
+    );
   }
+
+  PersonalDetails applyDependentAge({
+    required int? previous,
+    required int? age,
+    bool? share,
+  }) {
+    final field = ProfileField.age;
+    if (share != null) {
+      return apply((values: const {}, visibility: {field: share}));
+    }
+    return PersonalDetails(
+      values: values,
+      shared: {
+        for (final item in shared)
+          if (item != field || age != null || visibilitySet.contains(field))
+            item,
+        if (field.canShare(age) &&
+            mayStartSharing(field, hadExternalValue: previous != null))
+          field,
+      },
+      visibilitySet: {
+        ...visibilitySet,
+        if (previous != null && !shared.contains(field)) field,
+      },
+    );
+  }
+
+  PersonalDetails applyDependentChanges(
+    ProfileChanges changes, {
+    required int? previousAge,
+    required int? age,
+  }) =>
+      applyDependentAge(
+        previous: previousAge,
+        age: age,
+        share: changes.visibility[ProfileField.age],
+      ).apply((
+        values: {
+          for (final entry in changes.values.entries)
+            if (entry.key != ProfileField.age) entry.key: entry.value,
+        },
+        visibility: {...changes.visibility}..remove(ProfileField.age),
+      ));
 
   static String? googlePhoto(String? candidate) {
     if (candidate == null || candidate.length > 2048) return null;

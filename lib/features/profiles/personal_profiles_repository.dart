@@ -42,12 +42,15 @@ class FirestorePersonalProfilesRepository
     final reference = _details(uid, dependentId);
     final snapshot = await transaction.get(reference);
     final profile = PersonalDetails.fromMap(snapshot.data()).apply(changes);
-    transaction.set(reference, {
-      'values': {
-        for (final entry in profile.values.entries) entry.key.name: entry.value,
-      },
-      'shared': [for (final field in profile.shared) field.name],
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
+    transaction.set(reference, personalDetailsFields(profile));
   });
 }
+
+Map<String, Object> personalDetailsFields(PersonalDetails profile) => {
+  'values': {
+    for (final entry in profile.values.entries) entry.key.name: entry.value,
+  },
+  'shared': [for (final field in profile.shared) field.name],
+  'visibilitySet': [for (final field in profile.visibilitySet) field.name],
+  'updatedAt': FieldValue.serverTimestamp(),
+};

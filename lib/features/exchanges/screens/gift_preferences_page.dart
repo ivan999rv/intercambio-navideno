@@ -61,6 +61,13 @@ class _GiftPreferencesPageState extends State<GiftPreferencesPage>
       if (value != null) _configured.add(field);
     }
     _shared.addAll(_original.shared);
+    for (final field in GiftField.values) {
+      if (_original.value(field) != null) continue;
+      if (field == GiftField.preferences ||
+          _general.sharesInEditor(ProfileField.values.byName(field.name))) {
+        _shared.add(field);
+      }
+    }
   }
 
   Future<PersonalDetails> _loadGeneral() async {
@@ -125,7 +132,7 @@ class _GiftPreferencesPageState extends State<GiftPreferencesPage>
     if (_configured.contains(field)) {
       if (_value(field)!.trim().isEmpty) return 'Vacío en este intercambio.';
       return _shared.contains(field)
-          ? 'Se comparte con quien te regala.'
+          ? 'Se comparte con quienes administran el intercambio y con quien te regala tras el sorteo.'
           : 'Privado en este intercambio.';
     }
     if (field == GiftField.preferences) return 'Sin información específica.';
@@ -241,7 +248,7 @@ class _GiftPreferencesPageState extends State<GiftPreferencesPage>
               leading: const TocoIconBadge(icon: Icons.favorite_border),
               title: widget.person.displayName,
               subtitle: const Text(
-                'Usa tu perfil general o personaliza cada campo. Un campo personalizado vacío no se comparte.',
+                'Los administradores y, tras el sorteo, quien te regala pueden consultar los campos compartidos. Un campo personalizado vacío no se comparte.',
               ),
             ),
           ),

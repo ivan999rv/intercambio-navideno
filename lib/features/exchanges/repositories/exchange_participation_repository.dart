@@ -18,6 +18,12 @@ abstract interface class ExchangeParticipationRepository {
     String exchangeId,
     DrawRestriction restriction,
   );
+  Future<void> replaceRestrictions(
+    String groupId,
+    String exchangeId, {
+    required Set<DrawRestriction> remove,
+    required Set<DrawRestriction> add,
+  });
 
   Future<void> saveSelection(
     String groupId,

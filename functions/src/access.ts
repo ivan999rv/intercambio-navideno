@@ -6,7 +6,8 @@ export const recentAuthSeconds = 5 * 60;
 export function requireRecentAuth(authTime: unknown, now = Math.floor(Date.now() / 1000)): void {
   if (typeof authTime !== "number" || !Number.isSafeInteger(authTime) ||
       authTime > now || now - authTime > recentAuthSeconds) {
-    throw new HttpsError("permission-denied", "Confirma tu identidad de nuevo para revelar resultados.");
+    throw new HttpsError("permission-denied", "Vuelve a confirmar tu identidad para continuar.",
+      {reason: "recent-auth-required"});
   }
 }
 
@@ -22,7 +23,8 @@ export function requireLocal(): void {
 export function requestActor(request: CallableRequest<unknown>): Actor {
   if (!request.auth) throw new HttpsError("unauthenticated", "Inicia sesión para continuar.");
   if (request.auth.token.email_verified !== true) {
-    throw new HttpsError("permission-denied", "Verifica tu correo antes de continuar.");
+    throw new HttpsError("permission-denied", "Verifica tu correo antes de continuar.",
+      {reason: "email-unverified"});
   }
   return {uid: request.auth.uid, authTime: request.auth.token.auth_time};
 }
@@ -32,17 +34,18 @@ export function validId(value: unknown, max: number): value is string {
     value !== "." && value !== ".." && !/[\/\u0000-\u001f\u007f]/.test(value);
 }
 
-export function drawRequest(value: unknown, extra: "none" | "giver") {
+export function drawRequest(value: unknown, extra: "none" | "giver" | "individual") {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new HttpsError("invalid-argument", "Solicitud inválida.");
   }
   const data = value as Record<string, unknown>;
   const permitted = ["groupId", "exchangeId"];
-  if (extra === "giver") permitted.push("giverId", "includeProfile");
+  if (extra !== "none") permitted.push("giverId");
+  if (extra === "giver") permitted.push("includeProfile");
   if (Object.keys(data).some((key) => !permitted.includes(key)) ||
       typeof data.groupId !== "string" || !/^[A-Za-z0-9]{20}$/.test(data.groupId) ||
       !validId(data.exchangeId, 80) ||
-      (extra === "giver" && !validId(data.giverId, 157)) ||
+      (extra !== "none" && !validId(data.giverId, 157)) ||
       ("includeProfile" in data && typeof data.includeProfile !== "boolean")) {
     throw new HttpsError("invalid-argument", "Solicitud de sorteo inválida.");
   }

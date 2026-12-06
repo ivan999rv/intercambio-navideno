@@ -11,13 +11,12 @@ import '../../inclusion/inclusion_repository.dart';
 import '../../profiles/personal_details.dart';
 import '../../profiles/personal_profiles_repository.dart';
 import '../../profiles/profile_avatar_badge.dart';
-import '../../profiles/profile_sections.dart';
 import '../models/dependent_profile.dart';
 import '../repositories/dependents_repository.dart';
 import 'dependent_form_page.dart';
 import 'dependent_groups_page.dart';
 
-enum _ProfileAction { preferences, groups, deactivate }
+enum _ProfileAction { groups, deactivate }
 
 class DependentsPage extends StatefulWidget {
   const DependentsPage({
@@ -43,13 +42,17 @@ class DependentsPage extends StatefulWidget {
 
 class _DependentsPageState extends State<DependentsPage>
     with WorkspaceAction<DependentsPage> {
-  late Future<List<DependentProfile>> _profiles = _load();
+  late Stream<List<DependentProfile>> _profiles = _load();
   late final _groups = widget.loadGroups();
   bool _confirmingDeactivation = false;
   final _appearance = <String, Future<PersonalDetails?>>{};
 
-  Future<List<DependentProfile>> _load() =>
-      widget.repository.listDependents(widget.uid);
+  Stream<List<DependentProfile>> _load() => switch (widget.repository) {
+    final LiveDependentsRepository repository => repository.watchDependents(
+      widget.uid,
+    ),
+    final repository => repository.listDependents(widget.uid).asStream(),
+  };
 
   void _reload() {
     final next = _load();
@@ -96,30 +99,6 @@ class _DependentsPageState extends State<DependentsPage>
     );
   }
 
-  Future<void> _openPreferences(DependentProfile profile) async {
-    final store = widget.personalProfiles;
-    if (store == null) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => WorkspacePage(
-          title: 'Perfil personal',
-          wrapTitle: true,
-          children: [
-            WorkspaceHeading(profile.displayName),
-            ProfileSections(
-              repository: store,
-              uid: widget.uid,
-              name: profile.displayName,
-              dependentId: profile.id,
-              dependentAge: profile.age,
-            ),
-          ],
-        ),
-      ),
-    );
-    if (mounted) setState(() => _appearance.remove(profile.id));
-  }
-
   Future<void> _deactivate(DependentProfile profile) async {
     if (busy || _confirmingDeactivation) return;
     _confirmingDeactivation = true;
@@ -159,8 +138,6 @@ class _DependentsPageState extends State<DependentsPage>
 
   void _selectAction(_ProfileAction action, DependentProfile profile) {
     switch (action) {
-      case _ProfileAction.preferences:
-        _openPreferences(profile);
       case _ProfileAction.groups:
         _openGroups(profile);
       case _ProfileAction.deactivate:
@@ -190,11 +167,6 @@ class _DependentsPageState extends State<DependentsPage>
         onSelected: (action) => _selectAction(action, profile),
         itemBuilder: (_) => [
           if (widget.inclusion == null) ...[
-            if (widget.personalProfiles != null)
-              const PopupMenuItem(
-                value: _ProfileAction.preferences,
-                child: Text('Gustos y privacidad'),
-              ),
             const PopupMenuItem(
               value: _ProfileAction.groups,
               child: Text('Grupos vinculados'),
@@ -224,8 +196,12 @@ class _DependentsPageState extends State<DependentsPage>
     final avatar = FutureBuilder(
       future: _appearance.putIfAbsent(
         profile.id,
-        () async =>
-            widget.personalProfiles?.load(widget.uid, dependentId: profile.id),
+        () =>
+            widget.personalProfiles?.load(
+              widget.uid,
+              dependentId: profile.id,
+            ) ??
+            widget.repository.loadDependentDetails(widget.uid, profile.id),
       ),
       builder: (context, snapshot) => ProfileAvatarBadge(
         name: profile.displayName,
@@ -235,9 +211,6 @@ class _DependentsPageState extends State<DependentsPage>
     );
     return WorkspaceCard(
       key: ValueKey(profile.id),
-      onTap: profile.active && !busy && widget.personalProfiles != null
-          ? () => _openPreferences(profile)
-          : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -282,15 +255,8 @@ class _DependentsPageState extends State<DependentsPage>
             const SizedBox(height: TocoSpace.md),
             TocoActionGrid(
               minColumnWidth: 114,
-              maxColumns: widget.personalProfiles == null ? 1 : 2,
+              maxColumns: 1,
               children: [
-                if (widget.personalProfiles != null)
-                  TocoActionButton(
-                    icon: Icons.favorite_border,
-                    label: 'Gustos y privacidad',
-                    soft: true,
-                    onPressed: busy ? null : () => _openPreferences(profile),
-                  ),
                 TocoActionButton(
                   icon: Icons.link,
                   soft: true,
@@ -319,8 +285,8 @@ class _DependentsPageState extends State<DependentsPage>
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<DependentProfile>>(
-    future: _profiles,
+  Widget build(BuildContext context) => StreamBuilder<List<DependentProfile>>(
+    stream: _profiles,
     builder: (context, snapshot) => WorkspacePage(
       title: 'Personas a mi cargo',
       wrapTitle: true,
@@ -351,7 +317,8 @@ class _DependentsPageState extends State<DependentsPage>
           ),
         ),
         WorkspaceNotice(message: failure, busy: busy),
-        if (snapshot.connectionState != ConnectionState.done)
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData)
           const WorkspaceNotice(busy: true)
         else if (snapshot.hasError)
           WorkspaceNotice(

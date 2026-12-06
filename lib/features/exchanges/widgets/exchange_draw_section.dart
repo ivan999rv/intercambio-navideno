@@ -5,7 +5,6 @@ import '../../../shared/widgets/toco_feedback.dart';
 import '../../../shared/widgets/toco_layout.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../groups/repositories/workspace_repository.dart';
-import '../../profiles/profile_avatar_badge.dart';
 import '../models/draw_restriction.dart';
 import '../models/exchange_budget.dart';
 import '../models/exchange_participation.dart';
@@ -23,6 +22,8 @@ class ExchangeDrawSection extends StatefulWidget {
     required this.roster,
     required this.uid,
     this.onFinalized,
+    required this.onRestrictions,
+    required this.onParticipants,
     super.key,
   });
 
@@ -32,6 +33,7 @@ class ExchangeDrawSection extends StatefulWidget {
   final ExchangeRoster roster;
   final String uid;
   final VoidCallback? onFinalized;
+  final VoidCallback onRestrictions, onParticipants;
 
   @override
   State<ExchangeDrawSection> createState() => _ExchangeDrawSectionState();
@@ -46,6 +48,15 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
   );
   bool _dialogOpen = false;
   String? _feedback;
+
+  @override
+  void didUpdateWidget(ExchangeDrawSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.roster != widget.roster ||
+        oldWidget.exchange.id != widget.exchange.id) {
+      _restrictions = _load();
+    }
+  }
 
   Future<Set<DrawRestriction>> _load() => widget.repository.participation
       .listRestrictions(widget.groupId, widget.exchange.id);
@@ -69,45 +80,6 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
     return DrawPreparation(exchange, roster, restrictions);
   }
 
-  Future<void> _change(Future<void> Function() operation) => act(() async {
-    _feedback = null;
-    try {
-      await operation();
-    } finally {
-      if (mounted) _reload();
-    }
-  });
-
-  Future<void> _add(Set<DrawRestriction> existing) async {
-    if (busy || _dialogOpen) return;
-    _dialogOpen = true;
-    try {
-      final selected = await showDialog<Set<DrawRestriction>>(
-        context: context,
-        useRootNavigator: false,
-        builder: (_) => _RestrictionDialog(widget.roster.registered.toList()),
-      );
-      if (selected == null || !mounted) return;
-      final missing = selected.difference(existing);
-      if (missing.isEmpty) {
-        setState(() {
-          failure = null;
-          _feedback = 'La restricción ya existe.';
-        });
-        return;
-      }
-      await _change(
-        () => widget.repository.participation.addRestrictions(
-          widget.groupId,
-          widget.exchange.id,
-          missing,
-        ),
-      );
-    } finally {
-      _dialogOpen = false;
-    }
-  }
-
   Future<void> _runDraw(
     DrawPreparation setup, {
     bool publish = false,
@@ -116,6 +88,34 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
     if (busy || _dialogOpen) return;
     _dialogOpen = true;
     try {
+      setState(() => _feedback = null);
+      final count = setup.roster.registeredIds.length;
+      if (count < 2 || count > DrawEngine.maxParticipants) {
+        await _adjust(
+          'Selecciona entre 2 y ${DrawEngine.maxParticipants} participantes.',
+        );
+        return;
+      }
+      final results = widget.repository.drawResults;
+      if (results != null && publish) {
+        final current = await _readPreparation();
+        if (!setup.matches(current)) {
+          throw const WorkspaceFailure(
+            'El intercambio cambió. Revisa su configuración antes de confirmar.',
+          );
+        }
+        final check = await results.validate(widget.groupId, setup.exchange.id);
+        if (!mounted) return;
+        if (!check.feasible) {
+          await _adjust(
+            check.blockedNames.isEmpty
+                ? 'Con los participantes y las restricciones actuales no existe una asignación completa. Revisa las combinaciones bloqueadas o cambia la selección.'
+                : 'No hay destinatarios disponibles para ${check.blockedNames.join(', ')} con las restricciones actuales.',
+          );
+          return;
+        }
+      }
+      if (!mounted) return;
       final exchange = setup.exchange;
       final confirmed = await showDialog<bool>(
         context: context,
@@ -165,7 +165,7 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
       );
       if (confirmed != true || !mounted) return;
       if (publish) {
-        final results = widget.repository.drawResults!;
+        final service = results!;
         final groupId = widget.groupId;
         final own = setup.roster.registered
             .where(
@@ -186,12 +186,12 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
                     'El intercambio cambió. Actualiza los datos antes de confirmar.',
                   );
                 }
-                await results.finalize(groupId, exchange.id);
+                await service.finalize(groupId, exchange.id);
               },
               ownGift: own == null
                   ? null
                   : (_) => PersonalDrawPage(
-                      repository: results,
+                      repository: service,
                       groupId: groupId,
                       exchangeId: exchange.id,
                       exchangeName: exchange.name,
@@ -218,9 +218,49 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
           },
         );
       });
+    } on WorkspaceFailure catch (error) {
+      if (!mounted) return;
+      if (error.reason == 'participant-count') {
+        await _adjust(error.message);
+      } else {
+        setState(() => _feedback = error.message);
+      }
+    } catch (error) {
+      if (mounted) setState(() => _feedback = workspaceMessage(error));
     } finally {
-      _dialogOpen = false;
+      if (mounted) setState(() => _dialogOpen = false);
     }
+  }
+
+  Future<void> _adjust(String message) async {
+    final action = await showDialog<int>(
+      context: context,
+      useRootNavigator: false,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        backgroundColor: TocoPalette.ivory,
+        icon: const Icon(Icons.alt_route_outlined, color: TocoPalette.cherry),
+        title: const Text('Necesitamos ajustar el sorteo'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Volver'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(context).pop(1),
+            child: const Text('Revisar restricciones'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(2),
+            child: const Text('Modificar participantes'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 1) widget.onRestrictions();
+    if (action == 2) widget.onParticipants();
   }
 
   Widget _pendingNote(int? count) => Padding(
@@ -242,85 +282,10 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
     final setup = DrawPreparation(widget.exchange, roster, restrictions);
     final enabled = widget.exchange.status.isEditable;
     final serverAvailable = widget.repository.drawResults != null;
-    final closed = widget.exchange.status == ExchangeStatus.closed;
     final canSimulate =
         names.length >= 2 && names.length <= DrawEngine.maxParticipants;
-    final ordered = restrictions.toList()
-      ..sort((a, b) => a.documentId.compareTo(b.documentId));
-    final displayed = <DrawRestriction>{};
     return [
-      if (ordered.isEmpty)
-        const TocoEmptyState(
-          icon: Icons.alt_route_outlined,
-          title: 'Sin restricciones',
-          message: 'Puedes indicar quién no puede regalarle a quién.',
-        ),
-      for (final edge in ordered)
-        if (displayed.add(edge))
-          WorkspaceCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _RestrictionPair(
-                  giver: names[edge.giverId],
-                  recipient: names[edge.recipientId],
-                  both:
-                      restrictions.contains((
-                        giverId: edge.recipientId,
-                        recipientId: edge.giverId,
-                      )) &&
-                      displayed.add((
-                        giverId: edge.recipientId,
-                        recipientId: edge.giverId,
-                      )),
-                ),
-                if (!names.containsKey(edge.giverId) ||
-                    !names.containsKey(edge.recipientId))
-                  const Text(
-                    'Esta restricción no se aplica a la selección actual.',
-                  ),
-                if (enabled)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Wrap(
-                      children: [
-                        IconButton(
-                          onPressed: busy ? null : () => _remove(edge),
-                          tooltip: 'Eliminar restricción',
-                          icon: const Icon(Icons.delete_outline),
-                        ),
-                        if (restrictions.contains((
-                          giverId: edge.recipientId,
-                          recipientId: edge.giverId,
-                        )))
-                          TextButton(
-                            onPressed: busy
-                                ? null
-                                : () => _remove((
-                                    giverId: edge.recipientId,
-                                    recipientId: edge.giverId,
-                                  )),
-                            child: const Text('Eliminar sentido inverso'),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-      if (enabled) ...[
-        const SizedBox(height: 8),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: TocoActionButton(
-            icon: Icons.add,
-            label: 'Agregar restricción',
-            onPressed: busy || names.length < 2
-                ? null
-                : () => _add(restrictions),
-          ),
-        ),
-        const SizedBox(height: TocoSpace.lg),
+      if (enabled)
         WorkspaceCard(
           tint: TocoPalette.ivory,
           child: Column(
@@ -352,7 +317,7 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TocoStatusBadge(
-                  closed && canSimulate
+                  canSimulate
                       ? 'Listo para validar'
                       : 'Configuración pendiente',
                 ),
@@ -360,10 +325,6 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
               if (!serverAvailable)
                 const Text(
                   'El sorteo definitivo requiere el servicio de sorteo.',
-                ),
-              if (!closed)
-                const Text(
-                  'Cierra las inscripciones para realizar el sorteo definitivo.',
                 ),
               if (!canSimulate)
                 const Text(
@@ -375,7 +336,7 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
                 icon: Icons.casino_outlined,
                 label: 'Realizar sorteo',
                 primary: true,
-                onPressed: busy || !canSimulate || (serverAvailable && !closed)
+                onPressed: busy || _dialogOpen
                     ? null
                     : () => _runDraw(
                         setup,
@@ -386,17 +347,8 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
             ],
           ),
         ),
-      ],
     ];
   }
-
-  void _remove(DrawRestriction edge) => _change(
-    () => widget.repository.participation.removeRestriction(
-      widget.groupId,
-      widget.exchange.id,
-      edge,
-    ),
-  );
 
   @override
   Widget build(BuildContext context) => FutureBuilder<Set<DrawRestriction>>(
@@ -404,7 +356,6 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
     builder: (context, snapshot) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const TocoSectionTitle('Restricciones del sorteo'),
         WorkspaceNotice(message: failure ?? _feedback, busy: busy),
         if (snapshot.connectionState != ConnectionState.done) ...[
           if (!busy) const WorkspaceNotice(busy: true),
@@ -424,147 +375,4 @@ class _ExchangeDrawSectionState extends State<ExchangeDrawSection>
       ],
     ),
   );
-}
-
-class _RestrictionPair extends StatelessWidget {
-  const _RestrictionPair({
-    required this.giver,
-    required this.recipient,
-    required this.both,
-  });
-  final String? giver, recipient;
-  final bool both;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      _person(giver),
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: TocoSpace.xs),
-        child: Row(
-          children: [
-            ExcludeSemantics(
-              child: Icon(
-                both ? Icons.swap_vert : Icons.arrow_downward,
-                color: TocoPalette.cherry,
-              ),
-            ),
-            const SizedBox(width: TocoSpace.sm),
-            Expanded(
-              child: Text(
-                both ? 'No pueden regalarse entre sí' : 'No puede regalar a',
-              ),
-            ),
-          ],
-        ),
-      ),
-      _person(recipient),
-    ],
-  );
-
-  Widget _person(String? value) {
-    final name = value ?? 'Participante no disponible';
-    return Row(
-      children: [
-        ProfileAvatarBadge(name: name, size: 32),
-        const SizedBox(width: TocoSpace.sm),
-        Expanded(child: Text(name)),
-      ],
-    );
-  }
-}
-
-class _RestrictionDialog extends StatefulWidget {
-  const _RestrictionDialog(this.people);
-
-  final List<ExchangeParticipant> people;
-
-  @override
-  State<_RestrictionDialog> createState() => _RestrictionDialogState();
-}
-
-class _RestrictionDialogState extends State<_RestrictionDialog> {
-  String? _giver;
-  String? _recipient;
-  bool _bothDirections = false;
-
-  Widget _personField(String label, ValueChanged<String?> onChanged) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(label),
-      const SizedBox(height: TocoSpace.xs),
-      Semantics(
-        label: label,
-        child: DropdownButtonFormField<String>(
-          isExpanded: true,
-          menuMaxHeight: 340,
-          decoration: const InputDecoration(),
-          items: [
-            for (final person in widget.people)
-              DropdownMenuItem(
-                value: person.id,
-                child: Text(
-                  person.displayName,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-          ],
-          onChanged: onChanged,
-        ),
-      ),
-    ],
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final giver = _giver;
-    final recipient = _recipient;
-    final matches = giver != null && giver == recipient;
-    return AlertDialog(
-      title: const Text('Agregar restricción'),
-      scrollable: true,
-      content: SizedBox(
-        width: 400,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _personField(
-              'Participante que regala',
-              (id) => setState(() => _giver = id),
-            ),
-            const SizedBox(height: 12),
-            _personField(
-              'No puede regalar a',
-              (id) => setState(() => _recipient = id),
-            ),
-            if (matches)
-              const WorkspaceNotice(message: 'Elige a dos personas distintas.'),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Aplicar en ambos sentidos'),
-              value: _bothDirections,
-              onChanged: (value) =>
-                  setState(() => _bothDirections = value ?? false),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(
-          onPressed: giver == null || recipient == null || matches
-              ? null
-              : () => Navigator.of(context).pop(<DrawRestriction>{
-                  (giverId: giver, recipientId: recipient),
-                  if (_bothDirections) (giverId: recipient, recipientId: giver),
-                }),
-          child: const Text('Guardar restricción'),
-        ),
-      ],
-    );
-  }
 }

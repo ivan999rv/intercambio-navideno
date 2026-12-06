@@ -2,9 +2,12 @@ import '../../profiles/personal_details.dart';
 import 'exchange_participation.dart';
 
 typedef DrawGiver = ({String id, String name});
-typedef RevealedAssignment = ({String giverName, String recipientName});
-
-enum DrawReauthMethod { password, google }
+typedef RevealedAssignment = ({String giverId, String recipientName});
+typedef DrawValidation = ({bool feasible, List<String> blockedNames});
+typedef SharedGiftDetails = ({
+  GiftPreferences? notes,
+  PersonalDetails? profile,
+});
 
 class PersonalDrawResult {
   const PersonalDrawResult({

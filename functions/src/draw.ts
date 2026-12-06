@@ -3,8 +3,9 @@ import {FieldValue, Timestamp, type DocumentData, type DocumentReference,
   type DocumentSnapshot, type Firestore, type Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {type Actor, validId} from "./access";
-import {type Edge, sampleDraw, maxParticipants} from "./matching";
+import {type Edge, canMatchDraw, sampleDraw, maxParticipants} from "./matching";
 import {discloseGiftProfile} from "./gift-profile";
+import {requireRevealAccess} from "./group-access";
 
 type Enrollment = {
   id: string;
@@ -102,6 +103,67 @@ async function eligible(db: Firestore, read: ReturnType<typeof reader>, refs: Re
   return {...item, name: publication.displayName, dependentId: link.dependentId, age: dependent.age};
 }
 
+function requirePreparation(exchange?: DocumentData) {
+  if (!exchange || !["draft", "open", "closed"].includes(exchange.status)) {
+    throw new HttpsError("failed-precondition", "Este intercambio ya no está en preparación.");
+  }
+}
+
+async function drawInputs(db: Firestore, tx: Transaction, read: ReturnType<typeof reader>, refs: Refs) {
+  // Collection queries and all source documents are read in this transaction.
+  // Direct client edits also check the final status of the exchange in their own commit.
+  const [registrations, restrictions] = await Promise.all([
+    tx.get(refs.registrations.limit(501)),
+    tx.get(refs.restrictions.limit(10001)),
+  ]);
+  if (registrations.size > 500 || restrictions.size > 10000) {
+    throw new HttpsError("resource-exhausted", "El intercambio excede el límite de registros o restricciones.");
+  }
+  const candidates = new Map<string, Candidate>();
+  const roster = registrations.docs.map((doc) => {
+    const item = enrollment(doc);
+    if (!item) throw inconsistent();
+    return item;
+  });
+  for (const person of await Promise.all(roster.map((item) => eligible(db, read, refs, item)))) {
+    if (person) candidates.set(person.id, person);
+  }
+  if (candidates.size < 2 || candidates.size > maxParticipants) {
+    throw new HttpsError("failed-precondition", `El sorteo requiere de 2 a ${maxParticipants} participantes elegibles.`, {reason: "participant-count"});
+  }
+  const edges: Edge[] = [];
+  for (const doc of restrictions.docs) {
+    const {giverId, recipientId, createdAt} = doc.data();
+    if (!validId(giverId, 157) || !validId(recipientId, 157) || giverId === recipientId ||
+        !(createdAt instanceof Timestamp) || doc.id !== `${escapeKey(giverId)}~${escapeKey(recipientId)}`) {
+      throw inconsistent();
+    }
+    // Removing an enrollment leaves its restrictions available for cleanup.
+    if (candidates.has(giverId) && candidates.has(recipientId)) {
+      edges.push({giverId, recipientId});
+    }
+  }
+  const ids = [...candidates.keys()].sort();
+  const configuration = JSON.stringify([ids, restrictions.docs.map((doc) => doc.id)]);
+  return {candidates, ids, edges, configuration};
+}
+
+export async function validateDraw(db: Firestore, actor: Actor, location: Location) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    const read = reader(tx);
+    await requireMember(read, refs, actor, true);
+    requirePreparation(await read(refs.exchange));
+    const {candidates, ids, edges} = await drawInputs(db, tx, read, refs);
+    if (canMatchDraw(ids, edges)) return {feasible: true, blockedNames: []};
+    // Only identify people for whom every other recipient is explicitly blocked.
+    const counts = new Map<string, number>();
+    for (const edge of edges) counts.set(edge.giverId, (counts.get(edge.giverId) ?? 0) + 1);
+    return {feasible: false, blockedNames: ids.filter((id) => counts.get(id) === ids.length - 1)
+      .map((id) => candidates.get(id)!.name)};
+  });
+}
+
 export async function finalize(db: Firestore, actor: Actor, location: Location) {
   const refs = references(db, location);
   const drawId = randomBytes(16).toString("hex");
@@ -115,45 +177,9 @@ export async function finalize(db: Firestore, actor: Actor, location: Location) 
       requireDraw(exchange);
       return {status: "drawn" as const};
     }
-    if (exchange.status !== "closed") {
-      throw new HttpsError("failed-precondition", "Cierra las inscripciones antes de realizar el sorteo.");
-    }
+    requirePreparation(exchange);
 
-    // Collection queries and all source documents are read in this transaction.
-    // Direct client edits also check the final status of the exchange in their own commit.
-    const [registrations, restrictions] = await Promise.all([
-      tx.get(refs.registrations.limit(501)),
-      tx.get(refs.restrictions.limit(10001)),
-    ]);
-    if (registrations.size > 500 || restrictions.size > 10000) {
-      throw new HttpsError("resource-exhausted", "El intercambio excede el límite de registros o restricciones.");
-    }
-    const candidates = new Map<string, Candidate>();
-    const roster = registrations.docs.map((doc) => {
-      const item = enrollment(doc);
-      if (!item) throw inconsistent();
-      return item;
-    });
-    for (const person of await Promise.all(roster.map((item) => eligible(db, read, refs, item)))) {
-      if (person) candidates.set(person.id, person);
-    }
-    if (candidates.size < 2 || candidates.size > maxParticipants) {
-      throw new HttpsError("failed-precondition", `El sorteo requiere de 2 a ${maxParticipants} participantes elegibles.`);
-    }
-    const edges: Edge[] = [];
-    for (const doc of restrictions.docs) {
-      const {giverId, recipientId, createdAt} = doc.data();
-      if (!validId(giverId, 157) || !validId(recipientId, 157) || giverId === recipientId ||
-          !(createdAt instanceof Timestamp) || doc.id !== `${escapeKey(giverId)}~${escapeKey(recipientId)}`) {
-        throw inconsistent();
-      }
-      // Removing an enrollment leaves its restrictions available for cleanup.
-      if (candidates.has(giverId) && candidates.has(recipientId)) {
-        edges.push({giverId, recipientId});
-      }
-    }
-    const ids = [...candidates.keys()].sort();
-    const configuration = JSON.stringify([ids, restrictions.docs.map((doc) => doc.id)]);
+    const {candidates, ids, edges, configuration} = await drawInputs(db, tx, read, refs);
     // Reuse the sample if Firestore retries the same inputs.
     if (lastSample?.configuration !== configuration) {
       lastSample = {configuration, outcome: sampleDraw(ids, edges)};
@@ -212,23 +238,81 @@ function readAssignment(doc: DocumentSnapshot, drawId: string): Assignment {
   return data as Assignment;
 }
 
+export async function listDrawGivers(db: Firestore, actor: Actor, location: Location) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    await requireRevealAccess(tx, refs.group, actor.uid);
+    const {drawId, drawCount} = requireDraw((await tx.get(refs.exchange)).data());
+    const rows = await tx.get(refs.assignments.limit(maxParticipants + 1).select("drawId", "giverName"));
+    if (rows.size !== drawCount) throw inconsistent();
+    const givers = rows.docs.map((doc) => {
+      const row = doc.data();
+      if (row.drawId !== drawId || !validName(row.giverName)) throw inconsistent();
+      return {id: doc.id, name: row.giverName};
+    });
+    return {givers};
+  });
+}
+
+export async function revealAssignment(db: Firestore, actor: Actor, location: Location, giverId: string) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    await requireRevealAccess(tx, refs.group, actor.uid);
+    const {drawId} = requireDraw((await tx.get(refs.exchange)).data());
+    const doc = await tx.get(refs.assignments.doc(giverId));
+    if (!doc.exists) throw new HttpsError("not-found", "Esta persona no recibió una asignación en el sorteo.");
+    const {recipientName} = readAssignment(doc, drawId);
+    tx.create(refs.group.collection("groupAccessEvents").doc(), {
+      action: "reveal", actorUid: actor.uid, exchangeId: location.exchangeId,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    return {giverId, recipientName};
+  });
+}
+
 export async function listOwnGifts(db: Firestore, actor: Actor, location: Location) {
   const refs = references(db, location);
   return db.runTransaction(async (tx) => {
     const read = reader(tx);
     await requireMember(read, refs, actor, false);
     const {drawId, drawCount} = requireDraw(await read(refs.exchange));
-    const found = await tx.get(refs.assignments.where("ownerUid", "==", actor.uid).limit(maxParticipants + 1));
+    const found = await tx.get(refs.assignments.where("ownerUid", "==", actor.uid)
+      .select("drawId", "giverRegisteredAt").limit(maxParticipants + 1));
     if (found.size > drawCount) throw inconsistent();
     const gifts = await Promise.all(found.docs.map(async (doc) => {
-      const assignment = readAssignment(doc, drawId);
+      const row = doc.data();
+      if (row.drawId !== drawId || !(row.giverRegisteredAt instanceof Timestamp)) throw inconsistent();
       const giver = enrollment(await tx.get(refs.registrations.doc(doc.id)));
       if (!giver || giver.ownerUid !== actor.uid ||
-          !giver.registeredAt.isEqual(assignment.giverRegisteredAt)) return null;
+          !giver.registeredAt.isEqual(row.giverRegisteredAt)) return null;
       const person = await eligible(db, read, refs, giver);
       return person ? {id: person.id, name: person.name} : null;
     }));
     return {gifts: gifts.filter((gift) => gift !== null)};
+  });
+}
+
+export async function participantPreferences(db: Firestore, actor: Actor, location: Location, participantId: string) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    const read = reader(tx);
+    await requireMember(read, refs, actor, true);
+    const exchange = await read(refs.exchange);
+    if (!exchange || exchange.status === "deleting") throw denied();
+    const registration = refs.registrations.doc(participantId);
+    const entry = enrollment(await tx.get(registration));
+    const target = entry ? await eligible(db, read, refs, entry) : null;
+    if (!target) throw denied();
+    const account = db.collection("users").doc(target.ownerUid);
+    const owner = target.dependentId ? account.collection("dependents").doc(target.dependentId) : account;
+    const [specific, profile] = await Promise.all([
+      read(registration.collection("private").doc("preferences")),
+      read(owner.collection("personal").doc("gifts")),
+    ]);
+    const current = specific && sameTime(specific.registeredAt, target.registeredAt) ? specific : undefined;
+    // Legacy overrides without an explicit sharing list stay private in this new view.
+    const scoped = current && !Object.hasOwn(current, "shared") ? {...current, shared: []} : current;
+    return discloseGiftProfile(profile, scoped, true, target.dependentId ? {age: target.age} : undefined);
   });
 }
 

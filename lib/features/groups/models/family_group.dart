@@ -10,20 +10,29 @@ extension GroupRoleLabels on GroupRole {
 }
 
 class FamilyGroup {
-  const FamilyGroup(this.id, this.name, this.description);
+  const FamilyGroup(this.id, this.name, this.description, {this.ownerUid});
 
   final String id;
   final String name;
   final String description;
+  final String? ownerUid;
 }
 
 class GroupMember {
-  const GroupMember(this.uid, this.displayName, this.role);
+  const GroupMember(
+    this.uid,
+    this.displayName,
+    this.role, {
+    this.canRevealDraw = false,
+  });
 
   final String uid;
   final String displayName;
   final GroupRole role;
+  final bool canRevealDraw;
 }
+
+typedef GroupAccess = ({GroupRole role, bool canRevealDraw});
 
 class GroupDetails {
   const GroupDetails(this.group, this.members, this.role);

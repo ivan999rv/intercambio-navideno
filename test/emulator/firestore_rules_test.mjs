@@ -262,7 +262,8 @@ test('grupos y membresías atómicas con aislamiento y roles por grupo', async (
   await expectStatus(batch(owner, edit(a)), 200);
   await expectStatus(batch(guest, edit(a)), deny);
   await expectStatus(batch(guest, rolePatch(a, guest, 'admin')), deny);
-  await expectStatus(batch(owner, rolePatch(a, admin, 'admin')), 200);
+  await expectStatus(batch(owner, rolePatch(a, admin, 'admin')), deny);
+  await expectStatus(batch(trusted, rolePatch(a, admin, 'admin')), 200);
   await expectStatus(batch(admin, edit(a)), 200);
   await expectStatus(batch(admin, edit(b)), deny);
   await expectStatus(batch(admin, rolePatch(a, guest, 'admin')), deny);
@@ -396,7 +397,7 @@ test('solo administradores crean intercambios y avanzan borrador, abiertas y cer
   await expectStatus(issue(owner,id,b),200);
   await expectStatus(redeem(admin,id,a),200);
   await expectStatus(redeem(member,id,b),200);
-  await expectStatus(batch(owner, rolePatch(id,admin,'admin')),200);
+  await expectStatus(batch(trusted, rolePatch(id,admin,'admin')),200);
   await expectStatus(batch(member, create(member,'sin-permiso')), deny);
   await expectStatus(batch(admin, create(admin,'por-admin')), 200);
   await expectStatus(issue(admin,id,inviteKey()),200);
@@ -407,8 +408,10 @@ test('solo administradores crean intercambios y avanzan borrador, abiertas y cer
   await expectStatus(batch(admin, transition('closed')), deny);
   await expectStatus(batch(member, transition('open')), deny);
   await expectStatus(batch(admin, transition('open', {name:text('Cambio extra')})), deny);
-  await expectStatus(batch(admin, transition('open')), 200);
-  await expectStatus(batch(owner, transition('closed')), 200);
+  await expectStatus(batch(admin, transition('open')), deny);
+  await expectStatus(batch(trusted, transition('open')), 200);
+  await expectStatus(batch(owner, transition('closed')), deny);
+  await expectStatus(batch(trusted, transition('closed')), 200);
   await expectStatus(batch(owner, transition('drawn')), deny);
   await expectStatus(batch(owner, transition('finished')), deny);
   await expectStatus(batch(owner, transition('open')), deny);
@@ -462,7 +465,7 @@ test('las restricciones son administrativas, direccionales, únicas y limitadas 
   await expectStatus(createGroup(owner, group), 200);
   await joinGroup(owner, admin, group);
   const guardianJoinedAt = await joinGroup(owner, guardian, group);
-  await expectStatus(batch(owner, rolePatch(group, admin, 'admin')), 200);
+  await expectStatus(batch(trusted, rolePatch(group, admin, 'admin')), 200);
   await expectStatus(createExchange(owner, path, exchangeFields(owner)), 200);
   await expectStatus(createExchange(owner, second, exchangeFields(owner)), 200);
 
@@ -575,7 +578,7 @@ test('administración del intercambio valida permisos, presupuesto y cancelació
   await expectStatus(createGroup(outsider, foreign), 200);
   await joinGroup(owner, admin, group);
   await joinGroup(owner, member, group);
-  await expectStatus(batch(owner, rolePatch(group, admin, 'admin')), 200);
+  await expectStatus(batch(trusted, rolePatch(group, admin, 'admin')), 200);
   await expectStatus(createExchange(null, path, exchangeFields(owner)), 403);
   await expectStatus(createExchange(member, path, exchangeFields(member)), 403);
   await expectStatus(createExchange(admin, exchangePath(foreign, 'ajeno'), exchangeFields(admin)), 403);
@@ -595,8 +598,9 @@ test('administración del intercambio valida permisos, presupuesto y cancelació
     name: text('Nuevo nombre'), description: text('Regalos'), budgetCents: integer(28500),
     date: timestamp(new Date('2027-12-25T00:00:00.000Z')),
   }), 200);
-  await expectStatus(changeExchange(admin, path, {status:text('open')}), 200);
-  await expectStatus(changeExchange(admin, path, {status:text('closed')}), 200);
+  await expectStatus(changeExchange(admin, path, {status:text('open')}), 403);
+  await expectStatus(changeExchange(admin, path, {status:text('closed')}), 403);
+  await expectStatus(changeExchange(trusted, path, {status:text('closed')}), 200);
   const removeBudget = setDocument(path, {name:text('Nuevo nombre')}, ['updatedAt'], true);
   removeBudget.updateMask.fieldPaths.push('budgetCents');
   await expectStatus(batch(admin, removeBudget), 200);
@@ -822,7 +826,7 @@ test('los vínculos son únicos, ocultan la edad y requieren un perfil y membres
   const adminCode = inviteKey();
   await expectStatus(issue(owner, first, adminCode), 200);
   await expectStatus(redeem(admin, first, adminCode), 200);
-  await expectStatus(batch(owner, rolePatch(first, admin, 'admin')), 200);
+  await expectStatus(batch(trusted, rolePatch(first, admin, 'admin')), 200);
   await expectStatus(createDependent(guardian, guardian, id, original, {age: integer(11)}), 200);
   await expectStatus(read(admin, path), deny);
   await expectStatus(editDependent(admin, path, {displayName: text('Cambio de administrador')}), deny);
@@ -832,7 +836,7 @@ test('los vínculos son únicos, ocultan la edad y requieren un perfil y membres
   await expectStatus(addLink(guardian, link, oldEpoch), deny);
   await expectStatus(addLink(admin, link, oldEpoch), deny);
   await expectStatus(addLink(guardian, linkedPath(foreign, guardian.uid, id), oldEpoch), deny);
-  await expectStatus(batch(owner, rolePatch(first, guardian, 'admin')), 200);
+  await expectStatus(batch(trusted, rolePatch(first, guardian, 'admin')), 200);
   await expectStatus(addLink(guardian, link, oldEpoch), deny);
   await expectStatus(addLink(guardian, link, oldEpoch, {age: integer(11)}), deny);
   await expectStatus(addLink(guardian, link, oldEpoch, {displayName: text('Nombre distinto')}), deny);
@@ -843,7 +847,7 @@ test('los vínculos son únicos, ocultan la edad y requieren un perfil y membres
   }, ['linkedAt'])), deny);
   await expectStatus(addLink(trusted, link, oldEpoch), 200);
   await expectStatus(addLink(guardian, link, oldEpoch), deny);
-  await expectStatus(batch(owner, rolePatch(first, guardian, 'member')), 200);
+  await expectStatus(batch(trusted, rolePatch(first, guardian, 'member')), 200);
   const secondEpoch = (await expectStatus(read(guardian, memberPath(second, guardian)), 200)).fields.joinedAt;
   const secondLink = linkedPath(second, guardian.uid, id);
   await expectStatus(addLink(trusted, secondLink, secondEpoch), 200);
@@ -941,12 +945,89 @@ test('las solicitudes y novedades dependen de membresía, rol y destinatario, co
   await expectStatus(batch(other, setDocument(receipt, {}, ['readAt'])), 403);
   await expectStatus(read(owner, receipt), 403);
   assert.equal((await expectStatus(read(owner, target), 200)).fields.status.stringValue, 'pending');
-  await expectStatus(batch(owner, rolePatch(group, other, 'admin')), 200);
+  await expectStatus(batch(trusted, rolePatch(group, other, 'admin')), 200);
   await expectStatus(read(other, groupEvent), 200);
-  await expectStatus(batch(owner, rolePatch(group, other, 'member')), 200);
+  await expectStatus(batch(trusted, rolePatch(group, other, 'member')), 200);
   await expectStatus(read(other, groupEvent), 403);
   await expectStatus(batch(guardian, deleteDocument(memberPath(group, guardian)),
     deleteDocument(indexPath(group, guardian))), 200);
   await expectStatus(read(guardian, target), 403);
   await expectStatus(read(guardian, personalEvent), 200);
+});
+
+test('permisos del sorteo e historial se escriben exclusivamente desde el servicio', async () => {
+  const [owner, admin, member, outsider] = await Promise.all([user(true), user(true), user(true), user(true)]);
+  const group = groupKey();
+  const base = `groups/${group}`;
+  const grant = `${base}/drawGrants/${admin.uid}`;
+  const event = `${base}/groupAccessEvents/${groupKey()}`;
+  await expectStatus(createGroup(owner, group), 200);
+  const adminSince = await joinGroup(owner, admin, group);
+  await joinGroup(owner, member, group);
+  await expectStatus(batch(trusted, rolePatch(group, admin, 'admin'),
+    setDocument(grant, {joinedAt:adminSince}),
+    setDocument(event, {actorUid:text(owner.uid), subjectUid:text(admin.uid), action:text('grant')}),
+  ), 200);
+  for (const actor of [null, owner, admin, member, outsider]) {
+    await expectStatus(batch(actor, setDocument(grant, {joinedAt:adminSince})), 403);
+    await expectStatus(batch(actor, deleteDocument(grant)), 403);
+    await expectStatus(batch(actor, setDocument(event, {action:text('revoke')})), 403);
+  }
+  await expectStatus(read(owner, grant), 200);
+  await expectStatus(read(admin, grant), 200);
+  await expectStatus(read(owner, `${base}/drawGrants`), 200);
+  await expectStatus(read(owner, event), 200);
+  for (const actor of [null, admin, member, outsider]) {
+    await expectStatus(read(actor, `${base}/drawGrants`), 403);
+    await expectStatus(read(actor, event), 403);
+    if (actor !== admin) await expectStatus(read(actor, grant), 403);
+  }
+  await expectStatus(batch(admin, deleteDocument(memberPath(group, admin)),
+    deleteDocument(indexPath(group, admin))), 403);
+  await expectStatus(batch(owner, rolePatch(group, admin, 'member')), 403);
+});
+
+test('el consentimiento de edad se puede guardar al crear una persona a cargo y sigue siendo privado', async () => {
+  const [guardian, outsider] = await Promise.all([user(true), user(true)]);
+  const id = groupKey();
+  const path = dependentPath(guardian.uid, id);
+  const profile = `${path}/personal/gifts`;
+  await expectStatus(batch(guardian,
+    setDocument(path, {guardianUid:text(guardian.uid), displayName:text('Persona ficticia'),
+      age:integer(9), active:{booleanValue:true}}, ['createdAt','updatedAt']),
+    setDocument(profile, {values:{mapValue:{}}, shared:{arrayValue:{values:[text('age')]}},
+      visibilitySet:{arrayValue:{values:[]}}}, ['updatedAt']),
+  ), 200);
+  await expectStatus(read(guardian, profile), 200);
+  await expectStatus(read(outsider, profile), 403);
+  await expectStatus(batch(outsider, setDocument(profile, {values:{mapValue:{}},
+    shared:{arrayValue:{values:[text('age')]}}}, ['updatedAt'])), 403);
+});
+
+test('editar los datos y gustos de una persona a cargo conserva la privacidad y falla de forma atómica', async () => {
+  const [guardian, outsider] = await Promise.all([user(true), user(true)]);
+  const path = dependentPath(guardian.uid, groupKey());
+  const preferences = `${path}/personal/gifts`;
+  await expectStatus(batch(guardian,
+    setDocument(path, {guardianUid:text(guardian.uid), displayName:text('Perfil anterior'),
+      age:integer(8), active:{booleanValue:true}}, ['createdAt','updatedAt']),
+  ), 200);
+
+  const basics = setDocument(path, {displayName:text('Perfil actualizado'), age:integer(9)}, ['updatedAt'], true);
+  const wishes = values => setDocument(preferences, {values:{mapValue:{fields:values}},
+    shared:{arrayValue:{values:[text('wishlist')]}},
+    visibilitySet:{arrayValue:{values:[text('age'),text('likes')]}}}, ['updatedAt']);
+  const values = {wishlist:text('Libros'), likes:text('Dato privado')};
+  await expectStatus(batch(guardian, basics, wishes({...values, age:integer(9)})), 403);
+  assert.equal((await expectStatus(read(guardian, path), 200)).fields.displayName.stringValue, 'Perfil anterior');
+  await expectStatus(read(guardian, preferences), 404);
+
+  await expectStatus(batch(outsider, basics, wishes(values)), 403);
+  await expectStatus(batch(guardian, basics, wishes(values)), 200);
+  assert.equal((await expectStatus(read(guardian, path), 200)).fields.age.integerValue, '9');
+  const stored = (await expectStatus(read(guardian, preferences), 200)).fields;
+  assert.equal(stored.values.mapValue.fields.age, undefined);
+  assert.deepEqual(stored.shared.arrayValue.values, [text('wishlist')]);
+  await expectStatus(read(outsider, path), 403);
+  await expectStatus(read(outsider, preferences), 403);
 });

@@ -32,15 +32,31 @@ class ProfileSectionPage extends StatefulWidget {
     this.dependentAge,
     this.photoUrl,
     super.key,
-  });
+  }) : profile = null,
+       saveDependent = null;
 
-  final ProfileSection section;
+  const ProfileSectionPage.forDependent({
+    required DependentProfile this.profile,
+    required this.details,
+    required Future<String> Function(String, int?, ProfileChanges)
+    this.saveDependent,
+    super.key,
+  }) : section = null,
+       name = '',
+       photoUrl = null,
+       dependent = true,
+       dependentAge = null,
+       save = null;
+
+  final ProfileSection? section;
   final PersonalDetails details;
   final String name;
   final bool dependent;
   final int? dependentAge;
   final String? photoUrl;
-  final Future<void> Function(ProfileChanges) save;
+  final Future<void> Function(ProfileChanges)? save;
+  final DependentProfile? profile;
+  final Future<String> Function(String, int?, ProfileChanges)? saveDependent;
 
   @override
   State<ProfileSectionPage> createState() => _ProfileSectionPageState();
@@ -49,9 +65,15 @@ class ProfileSectionPage extends StatefulWidget {
 class _ProfileSectionPageState extends State<ProfileSectionPage>
     with WorkspaceAction<ProfileSectionPage> {
   final _form = GlobalKey<FormState>();
-  late final _fields = ProfileField.values
-      .where((field) => field.section == widget.section)
-      .toList();
+  bool get _complete => widget.profile != null;
+  int? get _originalAge => widget.profile?.age ?? widget.dependentAge;
+  bool get _externalAge => widget.dependent && !_complete;
+  late final _fields = _complete
+      ? ProfileField.values
+      : ProfileField.values.where((field) => field.section == widget.section);
+  final _identity = ExpansibleController();
+  final _sizes = ExpansibleController();
+  late final _name = TextEditingController(text: widget.profile?.displayName);
   static const _choices = {
     ProfileField.avatar,
     ProfileField.colors,
@@ -60,11 +82,18 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
   late final _text = {
     for (final field in _fields)
       if (!_choices.contains(field) &&
-          !(widget.dependent && field == ProfileField.age))
-        field: TextEditingController(text: widget.details.text(field)),
+          !(_externalAge && field == ProfileField.age))
+        field: TextEditingController(
+          text: _complete && field == ProfileField.age
+              ? _originalAge?.toString()
+              : widget.details.text(field),
+        ),
   };
-  late final _sharing = {...widget.details.shared};
+  final _visibility = <ProfileField, bool>{};
   late ProfileAvatar _avatar = widget.details.avatar;
+  late bool _avatarSelected = widget.details.values.containsKey(
+    ProfileField.avatar,
+  );
   late final _colors = widget.details
       .text(ProfileField.colors)
       .split(',')
@@ -84,6 +113,9 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
 
   @override
   void dispose() {
+    _identity.dispose();
+    _sizes.dispose();
+    if (_complete) _name.dispose();
     for (final controller in _text.values) {
       controller.dispose();
     }
@@ -98,52 +130,85 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
     if (mounted && discard) Navigator.of(context).pop();
   }
 
+  Object? _value(ProfileField field) => switch (field) {
+    ProfileField.avatar => _avatarSelected ? _avatar.name : null,
+    ProfileField.colors => _colors.isEmpty ? null : _colors.join(','),
+    ProfileField.shoeSystem =>
+      _text[ProfileField.shoeSize]?.text.trim().isNotEmpty == true
+          ? _shoeSystem
+          : null,
+    ProfileField.age when _externalAge => widget.dependentAge,
+    ProfileField.age => int.tryParse(_text[field]!.text.trim()),
+    _ => switch (_text[field]?.text.trim()) {
+      '' => null,
+      final value => value,
+    },
+  };
+
   Future<void> _save() => act(() async {
-    if (!_form.currentState!.validate()) return;
+    if (!_form.currentState!.validate()) {
+      if (_complete) {
+        if (DependentProfile.validateName(_name.text) != null ||
+            DependentProfile.validateAge(_text[ProfileField.age]!.text) !=
+                null) {
+          _identity.expand();
+        }
+        if (_value(ProfileField.shoeSize) != null && _shoeSystem == null) {
+          _sizes.expand();
+        }
+        setState(() {
+          failure = 'Revisa los campos marcados antes de guardar.';
+        });
+      }
+      return;
+    }
     final values = <ProfileField, Object?>{
-      for (final entry in _text.entries)
-        entry.key: switch ((entry.key, entry.value.text.trim())) {
-          (_, '') => null,
-          (ProfileField.age, final String value) => int.parse(value),
-          (_, final String value) => value,
-        },
-      if (widget.section == ProfileSection.identity &&
-          (_avatar != ProfileAvatar.cherry ||
-              _sharing.contains(ProfileField.avatar) ||
-              widget.details.values.containsKey(ProfileField.avatar)))
-        ProfileField.avatar: _avatar.name,
-      if (widget.section == ProfileSection.tastes)
-        ProfileField.colors: _colors.isEmpty ? null : _colors.join(','),
-      if (widget.section == ProfileSection.sizes)
-        ProfileField.shoeSystem:
-            _text[ProfileField.shoeSize]!.text.trim().isEmpty
-            ? null
-            : _shoeSystem,
-    };
-    values.removeWhere((field, value) => widget.details.values[field] == value);
-    final visibility = {
       for (final field in _fields)
-        if (_sharing.contains(field) != widget.details.shared.contains(field))
-          field: _sharing.contains(field),
+        if (!(widget.dependent && field == ProfileField.age) &&
+            _value(field) != widget.details.values[field])
+          field: _value(field),
     };
-    await widget.save((values: values, visibility: visibility));
-    if (mounted) Navigator.of(context).pop(true);
+    if (_complete &&
+        (values.containsKey(ProfileField.shoeSize) ||
+            values.containsKey(ProfileField.shoeSystem))) {
+      values[ProfileField.shoeSize] = _value(ProfileField.shoeSize);
+      values[ProfileField.shoeSystem] = _value(ProfileField.shoeSystem);
+    }
+    final changes = (values: values, visibility: {..._visibility});
+    final result = _complete
+        ? await widget.saveDependent!(
+            _name.text,
+            _value(ProfileField.age) as int?,
+            changes,
+          )
+        : await widget.save!(changes).then((_) => true);
+    if (mounted) Navigator.of(context).pop(result);
   });
 
-  Widget _visibility(ProfileField field) => SwitchListTile(
-    contentPadding: EdgeInsets.zero,
-    value: _sharing.contains(field),
-    onChanged: busy
-        ? null
-        : (value) => _change(() {
-            if (value) {
-              _sharing.add(field);
-            } else {
-              _sharing.remove(field);
-            }
-          }),
-    title: Text('Compartir ${field.label.toLowerCase()}'),
-  );
+  String _label(ProfileField field) => _complete && field == ProfileField.about
+      ? 'Descripción personal'
+      : field.label;
+
+  Widget _visibilitySwitch(ProfileField field) {
+    final valid =
+        field.canShare(_value(field), shoeMeasure: _shoeSystem) &&
+        (!_complete ||
+            field != ProfileField.age ||
+            DependentProfile.validateAge(_text[field]!.text) == null);
+    final automatic = widget.details.sharesInEditor(
+      field,
+      hadExternalValue:
+          widget.dependent && field == ProfileField.age && _originalAge != null,
+    );
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      value: valid && (_visibility[field] ?? automatic),
+      onChanged: busy || !valid
+          ? null
+          : (value) => _change(() => _visibility[field] = value),
+      title: Text('Compartir ${_label(field).toLowerCase()}'),
+    );
+  }
 
   Widget _entry(ProfileField field) => switch (field) {
     ProfileField.avatar => _avatarOptions(),
@@ -162,8 +227,7 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
           ? 'Elige un sistema de medida.'
           : null,
     ),
-    ProfileField.age when widget.dependent => Text(switch (widget
-        .dependentAge) {
+    ProfileField.age when _externalAge => Text(switch (widget.dependentAge) {
       final int age => 'Edad: $age años. Puedes cambiarla en Datos del perfil.',
       null => 'Puedes indicar la edad en Datos del perfil.',
     }),
@@ -188,7 +252,7 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       ProfileAvatarBadge(
-        name: widget.name,
+        name: _complete ? _name.text : widget.name,
         avatar: _avatar,
         photoUrl: widget.photoUrl,
         size: 64,
@@ -207,7 +271,10 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
                 selected: _avatar == avatar,
                 onSelected: busy
                     ? null
-                    : (_) => _change(() => _avatar = avatar),
+                    : (_) => _change(() {
+                        _avatar = avatar;
+                        _avatarSelected = true;
+                      }),
               ),
         ],
       ),
@@ -255,6 +322,66 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
     ],
   );
 
+  Widget _fieldCard(ProfileField field) {
+    final label = _label(field);
+    return WorkspaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_text.containsKey(field) || field == ProfileField.shoeSystem) ...[
+            ExcludeSemantics(
+              child: Text(
+                _complete && field == ProfileField.age
+                    ? 'Edad (opcional)'
+                    : label,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ),
+            const SizedBox(height: TocoSpace.sm),
+            Semantics(label: label, child: _entry(field)),
+          ] else
+            _entry(field),
+          if (field != ProfileField.shoeSystem) _visibilitySwitch(field),
+        ],
+      ),
+    );
+  }
+
+  Widget _dependentSection(ProfileSection section) {
+    final identity = section == ProfileSection.identity;
+    return WorkspaceCard(
+      padding: EdgeInsets.zero,
+      child: ExpansionTile(
+        title: Text(identity ? 'Datos personales' : section.label),
+        controller: switch (section) {
+          ProfileSection.identity => _identity,
+          ProfileSection.sizes => _sizes,
+          _ => null,
+        },
+        initiallyExpanded: identity,
+        maintainState: true,
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        childrenPadding: const EdgeInsets.symmetric(horizontal: TocoSpace.md),
+        children: [
+          if (identity) ...[
+            TextFormField(
+              controller: _name,
+              enabled: !busy,
+              textCapitalization: TextCapitalization.words,
+              maxLength: DependentProfile.maxNameLength,
+              decoration: workspaceField('Nombre'),
+              validator: DependentProfile.validateName,
+              onChanged: (_) => _change(() {}),
+            ),
+            const SizedBox(height: TocoSpace.md),
+          ],
+          for (final field in _fields)
+            if (field.section == section) _fieldCard(field),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !busy && !_dirty,
@@ -262,12 +389,16 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
       if (!didPop) _discard();
     },
     child: WorkspacePage(
-      title: widget.section.label,
+      title: _complete
+          ? 'Editar perfil de ${widget.profile!.displayName}'
+          : widget.section!.label,
       wrapTitle: true,
       maxWidth: 600,
       children: [
-        const WorkspaceNotice(
-          message: 'Solo se comparte lo que autorices con quien te regala.',
+        WorkspaceNotice(
+          message: _complete
+              ? 'Los administradores del intercambio y, tras el sorteo, quien le regala pueden ver los campos que compartas. Puedes marcar cada campo como privado.'
+              : 'Los campos compartidos pueden verlos administradores del intercambio y, tras el sorteo, quien te regala. Puedes marcar cualquier campo como privado.',
         ),
         const SizedBox(height: TocoSpace.lg),
         Form(
@@ -275,34 +406,17 @@ class _ProfileSectionPageState extends State<ProfileSectionPage>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final field in _fields)
-                WorkspaceCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_text.containsKey(field) ||
-                          field == ProfileField.shoeSystem) ...[
-                        ExcludeSemantics(
-                          child: Text(
-                            field.label,
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                        ),
-                        const SizedBox(height: TocoSpace.sm),
-                        Semantics(label: field.label, child: _entry(field)),
-                      ] else
-                        _entry(field),
-                      if (field != ProfileField.shoeSystem) _visibility(field),
-                    ],
-                  ),
-                ),
+              if (_complete)
+                ...ProfileSection.values.map(_dependentSection)
+              else
+                ..._fields.map(_fieldCard),
+              WorkspaceNotice(message: failure, busy: busy),
+              FilledButton(
+                onPressed: busy || !_dirty ? null : _save,
+                child: const Text('Guardar cambios'),
+              ),
             ],
           ),
-        ),
-        WorkspaceNotice(message: failure, busy: busy),
-        FilledButton(
-          onPressed: busy || !_dirty ? null : _save,
-          child: const Text('Guardar cambios'),
         ),
       ],
     ),

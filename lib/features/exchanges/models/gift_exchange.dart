@@ -4,24 +4,19 @@ enum ExchangeStatus {
   closed,
   drawn,
   finished,
-  canceled;
+  canceled,
+  deleting;
 
   String get label => switch (this) {
-    draft => 'Borrador',
-    open => 'Inscripciones abiertas',
-    closed => 'Inscripciones cerradas',
-    drawn => 'Sorteado',
-    finished => 'Finalizado',
+    draft || open || closed => 'En preparación',
+    drawn || finished => 'Sorteado',
     canceled => 'Cancelado',
+    deleting => 'Eliminación pendiente',
   };
 
   bool get isEditable => this == draft || this == open || this == closed;
 
-  ExchangeStatus? get next => switch (this) {
-    draft => open,
-    open => closed,
-    _ => null,
-  };
+  bool get isDrawn => this == drawn || this == finished;
 }
 
 class GiftExchange {

@@ -4,7 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-import '../groups/repositories/workspace_repository.dart';
+import '../../core/services/workspace_callable.dart';
 import 'inclusion_repository.dart';
 
 typedef _Doc = QueryDocumentSnapshot<Map<String, dynamic>>;
@@ -224,14 +224,32 @@ class FirestoreInclusionRepository implements InclusionRepository {
 
   @override
   Future<void> markRead(String uid, Iterable<String> eventIds) async {
-    final receipts = _user(uid).collection('notificationReads');
-    final ids = eventIds.toSet().toList();
-    for (var start = 0; start < ids.length; start += 450) {
+    final account = _user(uid);
+    final receipts = account.collection('notificationReads');
+    final drawIds = RegExp(r'^[a-f0-9]{32}$');
+    final all = eventIds.toSet();
+    final ordinary = all.where((id) => !drawIds.hasMatch(id)).toList();
+    for (var start = 0; start < ordinary.length; start += 450) {
       final batch = _db.batch();
-      for (final id in ids.skip(start).take(450)) {
+      for (final id in ordinary.skip(start).take(450)) {
         batch.set(receipts.doc(id), {'readAt': FieldValue.serverTimestamp()});
       }
       await batch.commit();
+    }
+    final draws = all.where(drawIds.hasMatch).toList();
+    for (var start = 0; start < draws.length; start += 15) {
+      final ids = draws.skip(start).take(15);
+      await _db.runTransaction((tx) async {
+        final events = await Future.wait([
+          for (final id in ids)
+            tx.get(account.collection('notifications').doc(id)),
+        ]);
+        for (final event in events.where((doc) => doc.exists)) {
+          tx.set(receipts.doc(event.id), {
+            'readAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
     }
   }
 
@@ -242,32 +260,12 @@ class FirestoreInclusionRepository implements InclusionRepository {
     InclusionAction action, {
     String? reason,
   }) async {
-    final user = _auth.currentUser;
-    if (user == null || !user.emailVerified) {
-      throw const WorkspaceFailure('Inicia sesión con una cuenta verificada.');
-    }
-    try {
-      final result = await _functions
-          .httpsCallable('manageInclusion')
-          .call<Object?>({
-            'groupId': groupId,
-            'subjectId': subjectId,
-            'action': action.name,
-            'reason': ?reason,
-          });
-      if (_auth.currentUser?.uid != user.uid) {
-        throw const WorkspaceFailure(
-          'La sesión cambió. Vuelve a abrir el grupo.',
-        );
-      }
-      return InclusionStatus.values.byName(
-        (result.data as Map)['status'] as String,
-      );
-    } on FirebaseFunctionsException catch (error) {
-      throw WorkspaceFailure(switch (error.code) {
-        'unavailable' || 'deadline-exceeded' || 'internal' => 'No se pudo completar la operación. Actualiza el grupo e inténtalo de nuevo.',
-        _ => error.message ?? 'La operación no está autorizada.',
-      });
-    }
+    final result = await callWorkspace(_functions, _auth, 'manageInclusion', {
+      'groupId': groupId,
+      'subjectId': subjectId,
+      'action': action.name,
+      'reason': ?reason,
+    });
+    return InclusionStatus.values.byName(result['status'] as String);
   }
 }

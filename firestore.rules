@@ -4,6 +4,9 @@ rules_version = '2';
 // uid y createdAt son inmutables. photoUrl es opcional.
 // users/{uid}/personal/gifts y users/{uid}/dependents/{id}/personal/gifts:
 // valores privados, lista de campos autorizados para el destinatario y updatedAt.
+// groups/{groupId}/drawGrants/{uid}: joinedAt de la membresía autorizada.
+// groups/{groupId}/groupAccessEvents/{id}: actor, integrante, acción y fecha.
+// Ambos documentos se escriben mediante el servicio de permisos.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isVerifiedOwner(uid) {
@@ -49,7 +52,11 @@ service cloud.firestore {
       let values = data.values;
       let fields = ['avatar', 'age', 'about', 'likes', 'hobbies', 'colors', 'clothing',
         'pants', 'shoeSize', 'wishlist', 'ideas', 'avoid'];
-      return data.keys().hasOnly(['values', 'shared', 'updatedAt']) &&
+      return data.keys().hasOnly(['values', 'shared', 'visibilitySet', 'updatedAt']) &&
+        (!('visibilitySet' in data) || (data.visibilitySet is list &&
+          data.visibilitySet.size() <= fields.size() &&
+          data.visibilitySet.toSet().size() == data.visibilitySet.size() &&
+          data.visibilitySet.hasOnly(fields))) &&
         values is map && values.keys().hasOnly(fields.concat(['shoeSystem'])) &&
         data.shared is list && data.shared.size() <= fields.size() &&
         data.shared.toSet().size() == data.shared.size() && data.shared.hasOnly(fields) &&
@@ -180,7 +187,8 @@ service cloud.firestore {
 
     function isGroupOwner(groupId) {
       return verified() &&
-        get(memberPath(groupId, request.auth.uid)).data.role == 'owner';
+        get(memberPath(groupId, request.auth.uid)).data.role == 'owner' &&
+        get(groupPath(groupId)).data.ownerUid == request.auth.uid;
     }
 
     function validGroupId(value) {
@@ -261,6 +269,8 @@ service cloud.firestore {
     match /users/{uid}/notificationReads/{eventId} {
       allow get, list: if isVerifiedOwner(uid);
       allow create, update: if isVerifiedOwner(uid) &&
+        (!eventId.matches('^[a-f0-9]{32}$') ||
+         exists(/databases/$(database)/documents/users/$(uid)/notifications/$(eventId))) &&
         request.resource.data.keys().hasOnly(['readAt']) &&
         request.resource.data.readAt == request.time;
     }
@@ -297,12 +307,18 @@ service cloud.firestore {
         allow list: if isMember(groupId);
         allow create: if isVerifiedOwner(uid) &&
           validMember(request.resource.data, uid) && mayCreateMembership(groupId, uid);
-        allow update: if isGroupOwner(groupId) && resource.data.role != 'owner' &&
-          validMember(request.resource.data, uid) &&
-          request.resource.data.role in ['member', 'admin'] &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']);
         allow delete: if isVerifiedOwner(uid) && resource.data.role != 'owner' &&
+          !exists(/databases/$(database)/documents/groups/$(groupId)/drawGrants/$(uid)) &&
           exists(indexPath(groupId, uid)) && !existsAfter(indexPath(groupId, uid));
+      }
+
+      match /drawGrants/{uid} {
+        allow get: if isGroupOwner(groupId) || (isVerifiedOwner(uid) && canManage(groupId));
+        allow list: if isGroupOwner(groupId);
+      }
+
+      match /groupAccessEvents/{eventId} {
+        allow get, list: if isGroupOwner(groupId);
       }
 
       match /joinRequests/{requestId} {
@@ -346,6 +362,7 @@ service cloud.firestore {
       match /exchanges/{exchangeId} {
         allow get, list: if isMember(groupId);
         allow create: if canManage(groupId) && validExchange(request.resource.data) &&
+          !exists(/databases/$(database)/documents/groups/$(groupId)/exchangeDeletions/$(exchangeId)) &&
           request.resource.data.creatorUid == request.auth.uid &&
           request.resource.data.status == 'draft' &&
           request.resource.data.createdAt == request.time &&
@@ -357,7 +374,7 @@ service cloud.firestore {
 
         match /participants/{participantId} {
           // The roster contains references only. Preferences are in a private document.
-          allow get, list: if isMember(groupId);
+          allow get, list: if isMember(groupId) && availableExchange(groupId, exchangeId);
           allow create: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
             validRegistration(groupId, participantId, request.resource.data);
           allow update: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
@@ -367,20 +384,17 @@ service cloud.firestore {
           allow delete: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId);
 
           match /private/preferences {
-            allow get: if verified() && ownsEligibleRegistration(groupId, exchangeId, participantId, false);
-            allow create, update: if verified() && editableExchangeAfter(groupId, exchangeId) &&
+            allow get: if verified() && availableExchange(groupId, exchangeId) &&
+              ownsEligibleRegistration(groupId, exchangeId, participantId, false);
+            allow create, update: if verified() &&
+              getAfter(exchangePath(groupId, exchangeId)).data.status in ['draft', 'open', 'closed', 'drawn', 'finished'] &&
               ownsEligibleRegistration(groupId, exchangeId, participantId, true) &&
               validGiftPreferences(groupId, exchangeId, participantId);
-            allow update: if verified() &&
-              ownsEligibleRegistration(groupId, exchangeId, participantId, true) &&
-              validGiftPreferences(groupId, exchangeId, participantId) &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shared', 'updatedAt']) &&
-              request.resource.data.shared.hasOnly(resource.data.get('shared', ['likes', 'preferences', 'ideas']));
           }
         }
 
         match /restrictions/{restrictionId} {
-          allow get, list: if canManage(groupId);
+          allow get, list: if canManage(groupId) && availableExchange(groupId, exchangeId);
           allow create: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
             validDrawRestriction(groupId, exchangeId, restrictionId);
           allow delete: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId);
@@ -414,13 +428,16 @@ service cloud.firestore {
       return (after.status == before.status &&
               changed.hasOnly(['name', 'description', 'date', 'budgetCents', 'updatedAt'])) ||
         (changed.hasOnly(['status', 'updatedAt']) &&
-          (after.status == 'canceled' ||
-           (before.status == 'draft' && after.status == 'open') ||
-           (before.status == 'open' && after.status == 'closed')));
+          after.status == 'canceled');
     }
 
     function exchangePath(groupId, exchangeId) {
       return /databases/$(database)/documents/groups/$(groupId)/exchanges/$(exchangeId);
+    }
+
+    function availableExchange(groupId, exchangeId) {
+      return get(exchangePath(groupId, exchangeId)).data.status in
+        ['draft', 'open', 'closed', 'drawn', 'finished', 'canceled'];
     }
 
     function registrationPath(groupId, exchangeId, participantId) {

@@ -5,10 +5,15 @@ import '../../../shared/widgets/toco_feedback.dart';
 import '../models/family_group.dart';
 
 class GroupRoleBadge extends StatelessWidget {
-  const GroupRoleBadge(this.role, {this.ownRole = false, super.key});
+  const GroupRoleBadge(
+    this.role, {
+    this.ownRole = false,
+    this.canRevealDraw = false,
+    super.key,
+  });
 
   final GroupRole role;
-  final bool ownRole;
+  final bool ownRole, canRevealDraw;
 
   @override
   Widget build(BuildContext context) {
@@ -17,10 +22,26 @@ class GroupRoleBadge extends StatelessWidget {
       GroupRole.admin => (TocoPalette.cherry, TocoPalette.cherrySoft),
       GroupRole.member => (TocoPalette.success, TocoPalette.successSoft),
     };
-    return TocoStatusBadge(
+    final badge = TocoStatusBadge(
       ownRole ? 'Tu rol: ${role.label}' : role.label,
       color: color,
       background: background,
+    );
+    if (!ownRole || role != GroupRole.admin || !canRevealDraw) return badge;
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: TocoSpace.xs,
+      children: [
+        badge,
+        const Tooltip(
+          message: 'Autorizado para consultar asignaciones secretas',
+          child: Icon(
+            Icons.visibility_outlined,
+            size: 18,
+            color: TocoPalette.cherry,
+          ),
+        ),
+      ],
     );
   }
 }

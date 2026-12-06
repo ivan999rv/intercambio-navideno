@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/toco_theme.dart';
 import '../../../shared/widgets/toco_feedback.dart';
+import '../../../shared/widgets/detail_action.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../exchanges/models/exchange_budget.dart';
 import '../../exchanges/models/gift_exchange.dart';
@@ -193,7 +194,7 @@ class HomeGroupCard extends StatelessWidget {
   });
 
   final FamilyGroup group;
-  final Future<GroupRole?> role;
+  final Stream<GroupRole?> role;
   final VoidCallback onOpen;
 
   @override
@@ -225,8 +226,8 @@ class HomeGroupCard extends StatelessWidget {
                     ),
                   ),
                 ],
-                FutureBuilder(
-                  future: role,
+                StreamBuilder(
+                  stream: role,
                   builder: (context, snapshot) => switch (snapshot.data) {
                     final GroupRole current => Padding(
                       padding: const EdgeInsets.only(top: TocoSpace.sm),
@@ -271,8 +272,10 @@ class HomeExchangeCard extends StatelessWidget {
       _ => 'Faltan $days días',
     };
     final (statusColor, statusBackground) = switch (exchange.status) {
-      ExchangeStatus.open => (TocoPalette.success, TocoPalette.successSoft),
-      ExchangeStatus.drawn => (TocoPalette.cherryDeep, TocoPalette.cherrySoft),
+      ExchangeStatus.drawn || ExchangeStatus.finished => (
+        TocoPalette.cherryDeep,
+        TocoPalette.cherrySoft,
+      ),
       _ => (TocoPalette.goldInk, TocoPalette.goldSoft),
     };
     return WorkspaceCard(
@@ -349,6 +352,7 @@ class HomeExchangeCard extends StatelessWidget {
                 ),
             ],
           ),
+          DetailAction(onPressed: onOpen),
         ],
       ),
     );

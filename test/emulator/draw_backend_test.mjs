@@ -88,7 +88,7 @@ const key = () => randomUUID().replaceAll('-', '').slice(0, 20);
 const stamp = new Date('2026-12-01T12:00:00.000Z');
 const date = new Date('2027-12-24T00:00:00.000Z');
 
-async function fixture({status = 'closed', linked = true, restricted = false} = {}) {
+async function fixture({status = 'closed', linked = true, restricted = false, preferences = true} = {}) {
   const [admin, member] = await Promise.all([account(), account()]);
   const groupId = key(), exchangeId = key();
   const group = `groups/${groupId}`;
@@ -118,7 +118,8 @@ async function fixture({status = 'closed', linked = true, restricted = false} = 
       docWrite(link + '/details/profile', {displayName:'Persona C', linkedAt:stamp}),
       docWrite(registration(linkedId), {kind:'linked', sourceId, ownerUid:member.uid, sourceAt:stamp, registeredAt:stamp}));
   }
-  for (const [id, likes] of [[adminId, 'Libros'], [memberId, 'Plantas'], ...(linked ? [[linkedId, 'Música']] : [])]) {
+  for (const [id, likes] of preferences ?
+      [[adminId, 'Libros'], [memberId, 'Plantas'], ...(linked ? [[linkedId, 'Música']] : [])] : []) {
     writes.push(docWrite(registration(id) + '/private/preferences', {
       likes, preferences:'', ideas:'', registeredAt:stamp, updatedAt:stamp,
     }));
@@ -286,7 +287,7 @@ test('la publicación concurrente es idempotente, atómica y respeta restriccion
   await expectStatus(call('finalizeDraw', f.member, f), 403);
   await expectStatus(call('finalizeDraw', f.admin, f, {assignments: []}), 400);
   await expectStatus(call('getMyDrawResult', f.admin, f, {giverId: f.adminId}), 400);
-  await expectStatus(call('revealDraw', f.admin, f, {scope: 'all'}), 403);
+  await expectStatus(call('revealDraw', f.admin, f, {scope: 'all'}), 400);
   const [first, repeat] = await Promise.all([
     expectStatus(call('finalizeDraw', f.admin, f), 200),
     expectStatus(call('finalizeDraw', f.admin, f), 200),
@@ -340,10 +341,10 @@ test('el resultado personal y las preferencias se entregan solo a la cuenta auto
   await expectStatus(call('getMyDrawResult', outsider, f, {giverId:f.adminId}), 403);
   await expectStatus(read(f.registration(f.memberId) + '/private/preferences', f.admin), 403);
 
-  for (const actor of [f.admin, f.member, outsider]) {
+  for (const actor of [f.member, outsider]) {
     await expectStatus(call('getDrawGivers', actor, f), 403);
-    await expectStatus(call('revealDraw', actor, f, {scope:'all'}), 403);
-    await expectStatus(call('revealDraw', actor, f, {scope:'individual', giverId:f.adminId}), 403);
+    await expectStatus(call('revealDraw', actor, f, {scope:'all'}), 400);
+    await expectStatus(call('revealDraw', actor, f, {giverId:f.adminId}), 403);
   }
 
   await expectStatus(commit([docWrite(f.dependentPath, {
@@ -355,7 +356,7 @@ test('el resultado personal y las preferencias se entregan solo a la cuenta auto
   const stillAssigned = (await expectStatus(call('getMyDrawResult', f.member, f, {giverId:f.memberId}), 200)).result;
   assert.equal(stillAssigned.recipientName, 'Persona C');
   assert.equal(stillAssigned.notes, null);
-  await expectStatus(call('revealDraw', f.admin, f, {scope:'all'}), 403);
+  await expectStatus(call('revealDraw', f.admin, f, {scope:'all'}), 400);
   await expectStatus(request(auth + `/projects/${project}/accounts:update`, {
     method: 'POST', actor: owner, data: {localId: f.admin.uid, disableUser: true},
   }), 200, 'Desactivación de la cuenta ficticia');
@@ -420,7 +421,9 @@ test('solo la asignación concede los campos autorizados actualmente y respeta l
   assert.equal(assigned.notes.avoid, 'Evitar dulces');
   const legacy = (await expectStatus(call('getMyDrawResult', f.member, f, {giverId:f.memberId}), 200)).result;
   assert.equal('profile' in legacy, false);
-  await expectStatus(call('revealDraw', f.admin, f, {scope:'individual', giverId:f.memberId}), 403);
+  await expectStatus(call('revealDraw', f.admin, f, {giverId:f.memberId, includeProfile:true}), 400);
+  const adminResult = (await expectStatus(call('revealDraw', f.admin, f, {giverId:f.memberId}), 200)).result;
+  assert.deepEqual(adminResult, {giverId:f.memberId, recipientName:'Persona C'});
 
   // The responsible account can revoke consent after finalization through client rules.
   const revoke = ({update, ...write}) => ({
@@ -429,8 +432,13 @@ test('solo la asignación concede los campos autorizados actualmente y respeta l
   });
   const saveAsMember = writes => request(documents + ':commit', {method:'POST', actor:f.member, data:{writes}});
   const onlyLikes = {likes:privateLikes, ideas:'', registeredAt:stamp, updatedAt:stamp};
-  await expectStatus(saveAsMember([revoke(docWrite(specific, {...onlyLikes, shared:['likes']}))]), 403);
-  await expectStatus(saveAsMember([revoke(docWrite(specific, {...onlyLikes, likes:privateLikes.trim(), shared:[]}))]), 403);
+  const assignmentsBefore = await expectStatus(read(f.exchange + '/assignments'), 200);
+  await expectStatus(saveAsMember([revoke(docWrite(specific, {...onlyLikes, shared:['likes']}))]), 200);
+  const afterGrant = (await expectStatus(call('getMyDrawResult', f.admin, f, {giverId:f.adminId}), 200)).result;
+  assert.equal(afterGrant.notes.likes, privateLikes);
+  await expectStatus(saveAsMember([revoke(docWrite(specific, {...onlyLikes, likes:privateLikes.trim(), shared:['likes']}))]), 200);
+  const afterEdit = (await expectStatus(call('getMyDrawResult', f.admin, f, {giverId:f.adminId}), 200)).result;
+  assert.equal(afterEdit.notes.likes, privateLikes.trim());
   await expectStatus(saveAsMember([revoke(docWrite(specific, {...onlyLikes, shared:[]}))]), 200);
   const afterRevocation = await expectStatus(read(specific, f.member), 200);
   assert.equal(afterRevocation.fields.likes.stringValue, privateLikes);
@@ -440,6 +448,7 @@ test('solo la asignación concede los campos autorizados actualmente y respeta l
     {giverId:f.memberId, includeProfile:true}), 200)).result;
   assert.equal('profile' in revoked, false);
   assert.equal(revoked.notes.avoid, undefined);
+  assert.deepEqual(await expectStatus(read(f.exchange + '/assignments'), 200), assignmentsBefore);
 });
 
 test('una pareja familiar recíproca excluye al administrador sin inscripción y avisa una vez al responsable', async () => {
@@ -486,4 +495,190 @@ test('agotar los intentos uniformes deja sin publicar estado, asignaciones y not
   for (const actor of [f.admin, f.member]) {
     assert.equal((await expectStatus(read(`users/${actor.uid}/notifications`, actor), 200)).documents?.length ?? 0, 0);
   }
+});
+
+test('solo el propietario cambia roles y concede consulta individual con revocación atómica', async () => {
+  const f = await fixture({restricted:true});
+  const [additional, outsider] = await Promise.all([account(), account()]);
+  const memberPath = uid => `${f.group}/members/${uid}`;
+  const indexPath = uid => `users/${uid}/memberships/${f.groupId}`;
+  const grantPath = uid => `${f.group}/drawGrants/${uid}`;
+  const manage = (actor, uid, action) => request(functions + '/manageGroupAccess', {
+    method:'POST', actor, data:{data:{groupId:f.groupId, uid, action}},
+  });
+  const asGroupOwner = (uid, action) => manage(f.admin, uid, action);
+  await expectStatus(commit([
+    docWrite(memberPath(additional.uid), {uid:additional.uid, displayName:'Otra persona', role:'member', joinedAt:stamp}),
+    docWrite(indexPath(additional.uid), {groupId:f.groupId, joinedAt:stamp}),
+  ]), 200);
+  await expectStatus(manage(f.member, f.member.uid, 'promote'), 403);
+  await expectStatus(asGroupOwner(f.admin.uid, 'demote'), 403);
+  await expectStatus(asGroupOwner(f.dependentId, 'promote'), 403);
+  await expectStatus(asGroupOwner(outsider.uid, 'promote'), 403);
+  await expectStatus(asGroupOwner(f.member.uid, 'grant'), 403);
+  await expectStatus(asGroupOwner(f.member.uid, 'promote'), 200);
+  await expectStatus(asGroupOwner(additional.uid, 'promote'), 200);
+  await expectStatus(manage(f.member, f.member.uid, 'grant'), 403);
+  await expectStatus(manage(f.member, additional.uid, 'grant'), 403);
+  await expectStatus(call('getDrawGivers', f.admin, f), 400);
+  await expectStatus(call('finalizeDraw', f.admin, f), 200);
+  await expectStatus(call('getDrawGivers', null, f), 401);
+  for (const actor of [f.member, additional, outsider]) {
+    await expectStatus(call('getDrawGivers', actor, f), 403);
+    await expectStatus(call('revealDraw', actor, f, {giverId:f.adminId}), 403);
+  }
+
+  await expectStatus(asGroupOwner(f.member.uid, 'grant'), 200);
+  await expectStatus(asGroupOwner(additional.uid, 'grant'), 200);
+  for (const actor of [f.admin, f.member, additional]) {
+    const summary = (await expectStatus(call('getDrawGivers', actor, f), 200)).result;
+    assert.equal(summary.givers.length, 3);
+    assert.deepEqual(Object.keys(summary), ['givers']);
+    for (const giver of summary.givers) assert.deepEqual(Object.keys(giver).sort(), ['id', 'name']);
+    const row = (await expectStatus(call('revealDraw', actor, f, {giverId:f.adminId}), 200)).result;
+    assert.deepEqual(row, {giverId:f.adminId, recipientName:'Cuenta B'});
+    await expectStatus(read(f.exchange + '/assignments', actor), 403);
+    await expectStatus(read(f.registration(f.memberId) + '/private/preferences', actor === f.member ? additional : actor), 403);
+    await expectStatus(call('revealDraw', actor, f, {giverIds:[f.adminId, f.memberId]}), 400);
+  }
+  await expectStatus(call('getMyDrawResult', additional, f, {giverId:f.adminId, includeProfile:true}), 403);
+  await expectStatus(asGroupOwner(f.member.uid, 'revoke'), 200);
+  await expectStatus(call('getDrawGivers', f.member, f), 403);
+  await expectStatus(call('revealDraw', f.member, f, {giverId:f.adminId}), 403);
+  assert.equal((await expectStatus(read(memberPath(f.member.uid)), 200)).fields.role.stringValue, 'admin');
+  await expectStatus(asGroupOwner(f.member.uid, 'grant'), 200);
+  await expectStatus(asGroupOwner(f.member.uid, 'demote'), 200);
+  await expectStatus(read(grantPath(f.member.uid)), 404);
+  await expectStatus(asGroupOwner(f.member.uid, 'promote'), 200);
+  await expectStatus(call('getDrawGivers', f.member, f), 403);
+
+  await expectStatus(manage(additional, additional.uid, 'leave'), 200);
+  await expectStatus(call('getDrawGivers', additional, f), 403);
+  await expectStatus(read(grantPath(additional.uid)), 404);
+  await expectStatus(read(indexPath(additional.uid)), 404);
+  const events = (await expectStatus(read(f.group + '/groupAccessEvents', f.admin), 200)).documents;
+  assert.ok(events.some(({fields}) => fields.action.stringValue === 'leave' && fields.permissionChanged.booleanValue));
+  assert.ok(events.some(({fields}) => fields.action.stringValue === 'demote' && fields.permissionChanged.booleanValue));
+  for (const {fields} of events) assert.deepEqual(Object.keys(fields).sort(),
+    fields.action.stringValue === 'reveal' ? ['action', 'actorUid', 'createdAt', 'exchangeId'] :
+      ['action', 'actorUid', 'createdAt', 'permissionChanged', 'subjectUid']);
+});
+
+test('el sorteo incluye perfiles básicos y deja incorporar preferencias después de finalizar', async () => {
+  const f = await fixture({restricted:true, preferences:false});
+  await expectStatus(call('finalizeDraw', f.admin, f), 200);
+  const managedGifts = (await expectStatus(call('getMyDrawGifts', f.member, f), 200)).result.gifts;
+  assert.deepEqual(managedGifts.map(({id}) => id).sort(), [f.memberId, f.linkedId].sort());
+  const readOwn = async () => (await expectStatus(call('getMyDrawResult', f.admin, f,
+    {giverId:f.adminId, includeProfile:true}), 200)).result;
+  assert.equal((await readOwn()).recipientName, 'Cuenta B');
+  assert.equal((await readOwn()).notes, null);
+  const specific = f.registration(f.memberId) + '/private/preferences';
+  const entry = docWrite(specific, {likes:'Rompecabezas', shared:['likes'], registeredAt:stamp});
+  entry.updateTransforms = [{fieldPath:'updatedAt', setToServerValue:'REQUEST_TIME'}];
+  const save = actor => request(documents + ':commit', {method:'POST', actor, data:{writes:[entry]}});
+  await expectStatus(save(f.admin), 403);
+  await expectStatus(save(f.member), 200);
+  assert.equal((await readOwn()).notes.likes, 'Rompecabezas');
+});
+
+test('la viabilidad previa no publica resultados y los estados anteriores se pueden sortear', async () => {
+  const f = await fixture({status:'draft', restricted:true});
+  const other = `${f.exchange}/restrictions/${f.linkedId}~${f.adminId}`;
+  await expectStatus(commit([docWrite(other, {giverId:f.linkedId, recipientId:f.adminId, createdAt:stamp})]), 200);
+  await expectStatus(call('checkDraw', f.member, f), 403);
+  const impossible = await expectStatus(call('checkDraw', f.admin, f), 200);
+  assert.equal(impossible.result.feasible, false);
+  assert.equal((await expectStatus(read(f.exchange + '/assignments'), 200)).documents?.length ?? 0, 0);
+  await expectStatus(commit([{delete:`${database}/documents/${other}`}]), 200);
+  assert.equal((await expectStatus(call('checkDraw', f.admin, f), 200)).result.feasible, true);
+  await expectStatus(call('finalizeDraw', f.admin, f), 200);
+  const open = await fixture({status:'open', linked:false});
+  await expectStatus(call('finalizeDraw', open.admin, open), 200);
+});
+
+test('los gustos compartidos se consultan antes del sorteo sin acceso a los datos privados', async () => {
+  const f = await fixture({status:'draft'});
+  const recipient = `users/${f.member.uid}/personal/gifts`;
+  const specific = f.registration(f.memberId) + '/private/preferences';
+  await expectStatus(commit([
+    docWrite(recipient, {values:{likes:'General', wishlist:'Cuaderno', about:'Privado'}, shared:['likes','wishlist'], updatedAt:stamp}),
+    docWrite(specific, {likes:'Específico', ideas:'Solo titular', shared:['likes'], registeredAt:stamp, updatedAt:stamp}),
+  ]), 200);
+  const response = await expectStatus(call('getParticipantPreferences', f.admin, f, {giverId:f.memberId}), 200);
+  assert.deepEqual(response.result, {notes:{likes:'Específico', preferences:'', ideas:'', wishlist:'Cuaderno'}});
+  await expectStatus(call('getParticipantPreferences', f.member, f, {giverId:f.adminId}), 403);
+  await expectStatus(read(specific, f.admin), 403);
+  const manage = (action) => request(functions + '/manageGroupAccess', {method:'POST', actor:f.admin,
+    data:{data:{groupId:f.groupId, uid:f.member.uid, action}}});
+  await expectStatus(manage('promote'), 200);
+  await expectStatus(call('getParticipantPreferences', f.member, f, {giverId:f.adminId}), 200);
+  await expectStatus(call('getDrawGivers', f.member, f), 403);
+  await expectStatus(manage('demote'), 200);
+  await expectStatus(call('getParticipantPreferences', f.member, f, {giverId:f.adminId}), 403);
+});
+
+test('propietarios y administradores vigentes eliminan el intercambio y limpian resultados y avisos ante reintentos', async () => {
+  const f = await fixture({restricted:true});
+  const different = f.group + '/exchanges/diferente';
+  const general = `users/${f.member.uid}/personal/gifts`;
+  await expectStatus(commit([
+    docWrite(different, {name:'Otro intercambio', status:'draft'}),
+    docWrite(general, {values:{likes:'General'}, shared:['likes'], updatedAt:stamp}),
+  ]), 200);
+  await expectStatus(call('finalizeDraw', f.admin, f), 200);
+  const drawId = (await expectStatus(read(f.exchange), 200)).fields.drawId.stringValue;
+  const notice = `users/${f.member.uid}/notifications/${drawId}`;
+  const receipt = `users/${f.member.uid}/notificationReads/${drawId}`;
+  await expectStatus(commit([docWrite(receipt, {readAt:stamp})]), 200);
+  await expectStatus(call('deleteExchange', null, f), 401);
+  await expectStatus(call('deleteExchange', f.member, f), 403);
+  const changeRole = action => request(functions + '/manageGroupAccess', {method:'POST', actor:f.admin,
+    data:{data:{groupId:f.groupId, uid:f.member.uid, action}}});
+  await expectStatus(changeRole('promote'), 200);
+  await expectStatus(changeRole('demote'), 200);
+  await expectStatus(call('deleteExchange', f.member, f), 403);
+  await expectStatus(changeRole('promote'), 200);
+  await Promise.all([f.admin, f.member].map(actor => expectStatus(call('deleteExchange', actor, f), 200)));
+  await expectStatus(changeRole('demote'), 200);
+  await expectStatus(call('deleteExchange', f.member, f), 403);
+  await expectStatus(call('deleteExchange', f.admin, f), 200);
+  for (const path of [f.exchange, f.registration(f.adminId), f.registration(f.memberId) + '/private/preferences',
+      f.exchange + '/assignments/' + f.adminId, f.exchange + '/restrictions/' + f.adminId + '~' + f.linkedId, notice, receipt]) {
+    await expectStatus(read(path), 404);
+  }
+  await expectStatus(call('getMyDrawResult', f.admin, f, {giverId:f.adminId}), 403);
+  await expectStatus(call('revealDraw', f.admin, f, {giverId:f.adminId}), 400);
+  for (const path of [f.group, different, general, f.dependentPath]) await expectStatus(read(path), 200);
+  const canceled = await fixture({status:'canceled', linked:false});
+  await expectStatus(call('deleteExchange', canceled.admin, canceled), 200);
+  const draft = await fixture({status:'draft', linked:false});
+  await Promise.all([expectStatus(call('deleteExchange', draft.admin, draft), 200),
+    call('finalizeDraw', draft.admin, draft).then(({status}) => assert.ok([200,400,404].includes(status)))]);
+  await expectStatus(read(draft.exchange), 404);
+});
+
+test('una eliminación interrumpida bloquea los papelitos y un administrador vigente reanuda el registro pendiente', async () => {
+  const f = await fixture({restricted:true});
+  await expectStatus(call('finalizeDraw', f.admin, f), 200);
+  const drawId = (await expectStatus(read(f.exchange), 200)).fields.drawId.stringValue;
+  const tombstone = `${f.group}/exchangeDeletions/${f.exchangeId}`;
+  const source = docWrite(f.exchange, {status:'deleting'});
+  source.updateMask = {fieldPaths:['status']};
+  await expectStatus(commit([
+    source,
+    docWrite(tombstone, {drawId, uids:[f.admin.uid, f.member.uid]}),
+    {delete:`${database}/documents/${f.exchange}/assignments/${f.adminId}`},
+  ]), 200);
+
+  await expectStatus(read(f.registration(f.memberId), f.member), 403);
+  await expectStatus(call('getMyDrawResult', f.member, f, {giverId:f.memberId}), 400);
+  await expectStatus(call('deleteExchange', f.member, f), 403);
+  await expectStatus(request(functions + '/manageGroupAccess', {method:'POST', actor:f.admin,
+    data:{data:{groupId:f.groupId, uid:f.member.uid, action:'promote'}}}), 200);
+  await expectStatus(call('deleteExchange', f.member, f), 200);
+  await expectStatus(read(f.exchange), 404);
+  await expectStatus(read(`users/${f.member.uid}/notifications/${drawId}`), 404);
+  const completed = await expectStatus(read(tombstone), 200);
+  assert.deepEqual(Object.keys(completed.fields), ['completedAt']);
 });

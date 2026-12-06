@@ -3,7 +3,9 @@ import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
 import {HttpsError, onCall, type CallableRequest} from "firebase-functions/v2/https";
 import {drawRequest, requestActor, requireLocal} from "./access";
-import {finalize, listOwnGifts, personalResult} from "./draw";
+import {finalize, listDrawGivers, listOwnGifts, participantPreferences, personalResult, revealAssignment, validateDraw} from "./draw";
+import {deleteExchange as removeExchange} from "./exchange-deletion";
+import {groupAccessRequest, manageGroupAccess as updateGroupAccess} from "./group-access";
 import {inclusionRequest, manageInclusion as updateInclusion} from "./inclusion";
 
 initializeApp();
@@ -22,9 +24,12 @@ async function activeActor(request: CallableRequest<unknown>) {
     await getAuth().verifyIdToken(token, true);
   } catch (error) {
     const code = (error as {code?: unknown}).code;
-    if (code === "auth/user-disabled" || code === "auth/user-not-found" ||
-        code === "auth/id-token-revoked" || code === "auth/id-token-expired") {
-      throw new HttpsError("unauthenticated", "Inicia sesión de nuevo para continuar.");
+    if (code === "auth/user-disabled" || code === "auth/user-not-found" || code === "auth/id-token-revoked") {
+      throw new HttpsError("unauthenticated", "La sesión ya no está activa. Inicia sesión de nuevo.",
+        {reason: "session-ended"});
+    }
+    if (code === "auth/id-token-expired" || code === "auth/invalid-id-token") {
+      throw new HttpsError("unauthenticated", "Es necesario renovar la sesión.", {reason: "token-stale"});
     }
     throw error;
   }
@@ -56,12 +61,25 @@ export const getMyDrawGifts = onCall({region: "us-central1"}, (request) => safe(
   return listOwnGifts(getFirestore(), actor, drawRequest(request.data, "none"));
 }));
 
-async function administrativeDisclosureUnavailable(request: CallableRequest<unknown>) {
-  await activeActor(request);
-  throw new HttpsError("permission-denied", "La consulta administrativa de asignaciones está deshabilitada.");
-}
+export const manageGroupAccess = onCall({region: "us-central1"}, (request) => safe(async () =>
+  updateGroupAccess(getFirestore(), await activeActor(request), groupAccessRequest(request.data))));
 
-export const revealDraw = onCall({region: "us-central1"}, (request) =>
-  safe(() => administrativeDisclosureUnavailable(request)));
-export const getDrawGivers = onCall({region: "us-central1"}, (request) =>
-  safe(() => administrativeDisclosureUnavailable(request)));
+export const revealDraw = onCall({region: "us-central1"}, (request) => safe(async () => {
+  const actor = await activeActor(request);
+  const location = drawRequest(request.data, "individual");
+  return revealAssignment(getFirestore(), actor, location, location.giverId!);
+}));
+export const getDrawGivers = onCall({region: "us-central1"}, (request) => safe(async () =>
+  listDrawGivers(getFirestore(), await activeActor(request), drawRequest(request.data, "none"))));
+
+export const checkDraw = onCall({region: "us-central1"}, (request) => safe(async () =>
+  validateDraw(getFirestore(), await activeActor(request), drawRequest(request.data, "none"))));
+
+export const getParticipantPreferences = onCall({region: "us-central1"}, (request) => safe(async () => {
+  const actor = await activeActor(request);
+  const location = drawRequest(request.data, "individual");
+  return participantPreferences(getFirestore(), actor, location, location.giverId!);
+}));
+
+export const deleteExchange = onCall({region: "us-central1", timeoutSeconds: 240}, (request) => safe(async () =>
+  removeExchange(getFirestore(), await activeActor(request), drawRequest(request.data, "none"))));

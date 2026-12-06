@@ -7,7 +7,7 @@ const avatars = ["cherry", "gold", "green", "blue", "gift", "leaf", "star", "hea
 const shoeSystems = ["MX", "US", "EU", "UK", "cm"];
 
 function text(value: unknown, limit = 500): value is string {
-  return typeof value === "string" && [...value].length <= limit;
+  return typeof value === "string" && value.trim().length > 0 && [...value].length <= limit;
 }
 
 export function discloseGiftProfile(
