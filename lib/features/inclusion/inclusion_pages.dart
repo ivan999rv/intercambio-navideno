@@ -393,6 +393,19 @@ class _NotificationsPageState extends State<NotificationsPage>
     NotificationType.creationGranted => Icons.check_circle_outline,
     NotificationType.creationRejected ||
     NotificationType.creationRevoked => Icons.do_not_disturb_alt_outlined,
+    NotificationType.exchangeCreated => Icons.add_box_outlined,
+    NotificationType.exchangeEdited ||
+    NotificationType.exchangeRescheduled => Icons.edit_calendar_outlined,
+    NotificationType.exchangeCanceled => Icons.event_busy_outlined,
+    NotificationType.accountInvitation ||
+    NotificationType.groupAdminAdded ||
+    NotificationType.groupAdminRemoved => Icons.group_outlined,
+    NotificationType.reminderWeek ||
+    NotificationType.reminderThree ||
+    NotificationType.reminderTomorrow ||
+    NotificationType.reminderToday ||
+    NotificationType.reminderThanks => Icons.notifications_active_outlined,
+    NotificationType.paperUpdated => Icons.mark_email_unread_outlined,
   };
 
   Future<void> _mark(Iterable<String> ids) =>
@@ -453,7 +466,7 @@ class _NotificationsPageState extends State<NotificationsPage>
                   ),
                 ),
             ],
-            if (inbox.events.isNotEmpty) const TocoSectionTitle('Actividad'),
+            if (inbox.events.isNotEmpty) const TocoSectionTitle('Recientes'),
             if (inbox.events.isEmpty)
               const TocoEmptyState(
                 icon: Icons.notifications_none,
@@ -499,7 +512,8 @@ class _NotificationsPageState extends State<NotificationsPage>
         const SizedBox(height: TocoSpace.md),
         if ((event.exchangeName ?? event.dependentName) case final title?)
           Text(title, style: Theme.of(context).textTheme.titleSmall),
-        if (!event.type.platformNotice)
+        if (event.type.body case final body?) Text(body),
+        if (!event.type.platformNotice && event.groupName.isNotEmpty)
           TocoMetaLine(Icons.groups_outlined, event.groupName),
         if (event.administrative && event.requesterName != null)
           TocoMetaLine(Icons.person_outline, event.requesterName!),
@@ -509,37 +523,40 @@ class _NotificationsPageState extends State<NotificationsPage>
           Icons.schedule_outlined,
           inclusionDate(context, event.createdAt),
         ),
-        if (!event.type.platformNotice ||
-            event.type == NotificationType.creationRequested) ...[
-          const SizedBox(height: TocoSpace.sm),
-          const Divider(height: 1),
-          const SizedBox(height: TocoSpace.sm),
-          TocoActionGrid(
-            children: [
+        const SizedBox(height: TocoSpace.sm),
+        const Divider(height: 1),
+        const SizedBox(height: TocoSpace.sm),
+        TocoActionGrid(
+          children: [
+            TocoActionButton(
+              icon: Icons.open_in_new,
+              label: switch (event.type) {
+                NotificationType.paperUpdated => 'Ver papelito',
+                NotificationType.accountInvitation => 'Ver invitación',
+                NotificationType.creationRequested =>
+                  'Abrir Superadministración',
+                _ when event.type.platformNotice => 'Ver autorización',
+                _ when event.exchangeId != null => 'Ver intercambio',
+                _ when event.requestId != null => 'Ver solicitud',
+                _ => 'Ir al grupo',
+              },
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (!read) await _mark([event.id]);
+                      if (mounted) widget.onRequest(event);
+                    },
+            ),
+            if (!event.type.platformNotice &&
+                event.type != NotificationType.accountInvitation &&
+                (event.exchangeId != null || event.requestId != null))
               TocoActionButton(
-                icon: Icons.open_in_new,
-                label: switch (event.type) {
-                  NotificationType.drawAvailable => 'Ver intercambio',
-                  NotificationType.creationRequested =>
-                    'Abrir Superadministración',
-                  _ => 'Ver solicitud',
-                },
-                onPressed: busy
-                    ? null
-                    : () async {
-                        if (!read) await _mark([event.id]);
-                        if (mounted) widget.onRequest(event);
-                      },
+                icon: Icons.groups_outlined,
+                label: 'Ir al grupo',
+                onPressed: () => widget.onGroup(event.groupId),
               ),
-              if (!event.type.platformNotice)
-                TocoActionButton(
-                  icon: Icons.groups_outlined,
-                  label: 'Ir al grupo',
-                  onPressed: () => widget.onGroup(event.groupId),
-                ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ],
     ),
   );

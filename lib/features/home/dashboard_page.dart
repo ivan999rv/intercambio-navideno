@@ -22,6 +22,8 @@ import '../groups/screens/group_form_page.dart';
 import '../inclusion/inclusion_pages.dart';
 import '../inclusion/inclusion_repository.dart';
 import '../invitations/screens/join_group_page.dart';
+import '../notifications/android_push_controller.dart';
+import '../notifications/notification_repository.dart';
 import '../platform/group_creation_page.dart';
 import '../platform/platform_repository.dart';
 import '../platform/superadmin_page.dart';
@@ -42,6 +44,16 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage> {
+  NotificationRepository? get _notifications => switch (widget.repository) {
+    final NotificationWorkspace repository => repository.notifications,
+    _ => null,
+  };
+
+  AndroidPushController? get _androidPush => switch (widget.repository) {
+    final PushWorkspace repository => repository.androidPush,
+    _ => null,
+  };
+
   PlatformRepository? get _platform => switch (widget.repository) {
     final PlatformWorkspace repository => repository.platform,
     _ => null,
@@ -77,6 +89,8 @@ class _DashboardPageState extends State<DashboardPage> {
   void initState() {
     super.initState();
     _listen();
+    _androidPush?.addListener(_checkPushOpen);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkPushOpen());
   }
 
   void _listen() {
@@ -117,6 +131,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   void dispose() {
+    _androidPush?.removeListener(_checkPushOpen);
     unawaited(_subscription?.cancel());
     unawaited(_dependentChanges?.cancel());
     super.dispose();
@@ -226,30 +241,195 @@ class _DashboardPageState extends State<DashboardPage> {
         builder: (_) => NotificationsPage(
           repository: inclusion,
           uid: uid,
-          onRequest: (event) {
-            if (event.type == NotificationType.creationRequested) {
-              if (_platform case final platform?) {
-                Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => SuperadminPage(
-                      repository: platform,
-                      uid: uid,
-                      openRequests: true,
-                    ),
-                  ),
-                );
-              }
-            } else if (event.exchangeId case final exchangeId?) {
-              _openExchangeDetails(event.groupId, exchangeId);
-            } else if (event.requestId case final requestId?) {
-              _openRequests(event.groupId, requestId: requestId);
-            }
-          },
+          onRequest: _openInboxItem,
           onPending: _openRequests,
-          onGroup: _openGroup,
+          onGroup: _openNoticeGroup,
         ),
       ),
     );
+  }
+
+  bool _sameUser(String uid) =>
+      mounted &&
+      widget.controller.user?.uid == uid &&
+      widget.controller.stage == AuthStage.signedIn;
+
+  void _checkPushOpen() {
+    if (!mounted) return;
+    final uid = widget.controller.user?.uid;
+    final id = uid == null ? null : _androidPush?.takeOpen(uid);
+    if (id != null) unawaited(_openNotification(id, uid!, fromPush: true));
+  }
+
+  void _noticeUnavailable(Object error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(workspaceMessage(error))));
+  }
+
+  Future<void> _openNoticeGroup(String groupId) async {
+    final uid = widget.controller.user?.uid;
+    if (uid == null) return;
+    try {
+      await widget.repository?.groupDetails(groupId, uid);
+      if (_sameUser(uid)) await _openGroup(groupId);
+    } catch (error) {
+      if (_sameUser(uid)) _noticeUnavailable(error);
+    }
+  }
+
+  Future<void> _openInboxItem(TocoNotification event) async {
+    final uid = widget.controller.user?.uid;
+    final inclusion = widget.repository?.inclusion;
+    if (uid == null || inclusion == null) return;
+    if (event.administrative && event.requestId != null) {
+      try {
+        final allowed = await inclusion
+            .watchManager(event.groupId, uid)
+            .first
+            .timeout(const Duration(seconds: 12));
+        if (!_sameUser(uid)) return;
+        if (!allowed ||
+            await inclusion
+                    .watchRequest(event.groupId, event.requestId!)
+                    .first
+                    .timeout(const Duration(seconds: 12)) ==
+                null) {
+          throw const WorkspaceFailure('La solicitud ya no está disponible.');
+        }
+        if (_sameUser(uid)) {
+          _openRequests(event.groupId, requestId: event.requestId);
+        }
+      } catch (error) {
+        if (_sameUser(uid)) _noticeUnavailable(error);
+      }
+    } else if (_notifications != null) {
+      await _openNotification(event.id, uid);
+    } else {
+      // Workspaces without a callable repository still use the Firestore-authorized screens.
+      await _showNotification(
+        NotificationDestination(
+          type: event.type.name,
+          groupId: event.groupId,
+          exchangeId: event.exchangeId,
+          requestId: event.requestId,
+        ),
+        event.id,
+        uid,
+      );
+    }
+  }
+
+  Future<void> _openNotification(
+    String id,
+    String uid, {
+    bool fromPush = false,
+  }) async {
+    final repository = _notifications;
+    if (repository == null || !_sameUser(uid)) return;
+    try {
+      final location = await repository.open(id);
+      if (!_sameUser(uid)) return;
+      if (fromPush) {
+        unawaited(
+          widget.repository!.inclusion
+              ?.markRead(uid, [id])
+              .catchError((Object _) {}),
+        );
+      }
+      await _showNotification(location, id, uid);
+    } catch (error) {
+      if (_sameUser(uid)) _noticeUnavailable(error);
+    }
+  }
+
+  Future<void> _showNotification(
+    NotificationDestination location,
+    String id,
+    String uid,
+  ) async {
+    final groupId = location.groupId;
+    final exchangeId = location.exchangeId;
+    if (location.type == NotificationType.creationRequested.name) {
+      if (_platform case final platform?) {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => SuperadminPage(
+              repository: platform,
+              uid: uid,
+              openRequests: true,
+            ),
+          ),
+        );
+      }
+    } else if (location.type == NotificationType.accountInvitation.name &&
+        groupId != null) {
+      final repository = _notifications;
+      if (repository == null) return;
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('Invitación a un grupo'),
+          content: Text(
+            '¿Quieres unirte a ${location.groupName ?? 'este grupo'}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cerrar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Aceptar invitación'),
+            ),
+          ],
+        ),
+      );
+      if (accepted == true && _sameUser(uid)) {
+        final joined = await repository.acceptInvitation(id);
+        if (_sameUser(uid)) await _openGroup(joined);
+      }
+    } else if (groupId != null && exchangeId != null) {
+      if (location.giverId case final giverId?) {
+        final repository = widget.repository?.drawResults;
+        if (repository == null) return;
+        final givers = await repository.myGifts(groupId, exchangeId);
+        if (!mounted || !_sameUser(uid)) return;
+        final giver = givers.where((giver) => giver.id == giverId).firstOrNull;
+        if (giver == null) {
+          throw const WorkspaceFailure('Este papelito ya no está disponible.');
+        }
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => PersonalDrawPage(
+              repository: repository,
+              groupId: groupId,
+              exchangeId: exchangeId,
+              giver: giver,
+              openFromNotification: true,
+            ),
+          ),
+        );
+      } else {
+        await _openExchangeDetails(groupId, exchangeId);
+      }
+    } else if (groupId != null && location.requestId != null) {
+      _openRequests(groupId, requestId: location.requestId);
+    } else if (groupId != null && groupId.isNotEmpty) {
+      await _openNoticeGroup(groupId);
+    } else if (_platform case final platform?) {
+      await Navigator.of(context).push<String>(
+        MaterialPageRoute(
+          builder: (_) => GroupCreationPage(
+            platform: platform,
+            workspace: widget.repository!,
+            user: widget.controller.user!,
+          ),
+        ),
+      );
+      if (_sameUser(uid) && _live == null) _refresh();
+    }
   }
 
   Future<void> _selectAction(_DashboardAction action) async {
@@ -675,6 +855,7 @@ class _DashboardPageState extends State<DashboardPage> {
           controller: widget.controller,
           repository: widget.repository?.personalProfiles,
           platform: _platform,
+          androidPush: _androidPush,
         ),
       );
     }

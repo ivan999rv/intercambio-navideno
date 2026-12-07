@@ -1,4 +1,4 @@
-﻿param([switch]$Backend)
+﻿param([switch]$Backend, [switch]$Notifications)
 
 $ErrorActionPreference = 'Stop'
 
@@ -11,7 +11,12 @@ $ports = @{
     logging = 14500
     websocket = 19150
 }
-if ($Backend) { $ports.functions = 15001 }
+if ($Backend -or $Notifications) {
+    $Backend = $true
+    $ports.functions = 15001
+    $ports.eventarc = 19299
+    $ports.tasks = 19499
+}
 $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
 $occupied = @($listeners | Where-Object { $_.Port -in $ports.Values })
 if ($occupied.Count -gt 0) {
@@ -27,7 +32,7 @@ if (Test-Path -LiteralPath $locator) {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$testName = if ($Backend) { 'draw_backend_test.mjs' } else { 'firestore_rules_test.mjs' }
+$testName = if ($Notifications) { 'notifications_backend_test.mjs' } elseif ($Backend) { 'draw_backend_test.mjs' } else { 'firestore_rules_test.mjs' }
 $testFile = Join-Path $PSScriptRoot $testName
 $firebase = Get-Command firebase.cmd -ErrorAction Stop
 Get-Command node.exe -ErrorAction Stop | Out-Null
@@ -89,6 +94,8 @@ try {
         }
         $config.functions = @{ source = 'functions'; runtime = 'nodejs22' }
         $config.emulators.functions = @{ host = $loopback; port = $ports.functions }
+        $config.emulators.eventarc = @{ host = $loopback; port = $ports.eventarc }
+        $config.emulators.tasks = @{ host = $loopback; port = $ports.tasks }
         $only = 'auth,firestore,functions'
     }
     $configPath = Join-Path $scratch 'firebase.json'

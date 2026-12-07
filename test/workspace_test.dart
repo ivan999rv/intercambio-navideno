@@ -927,6 +927,28 @@ void main() {
   );
 
   testWidgets(
+    'una novedad abre solo el papelito autorizado sin repetir la animación',
+    (tester) async {
+      final repository = _DrawResults();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PersonalDrawPage(
+            repository: repository,
+            groupId: 'g1',
+            exchangeId: 'regalos',
+            giver: (id: 'linked_persona-2', name: 'Elena García'),
+            openFromNotification: true,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(repository.personalRequests, ['linked_persona-2']);
+      expect(find.text('Destino privado'), findsOneWidget);
+      expect(find.text('Abrir mi papelito'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'Inicio comparte columnas entre acciones y secciones en anchos intermedios',
     (tester) async {
       tester.view.devicePixelRatio = 1;

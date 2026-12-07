@@ -957,6 +957,22 @@ test('las solicitudes y novedades dependen de membresía, rol y destinatario, co
   await expectStatus(read(guardian, personalEvent), 200);
 });
 
+test('las preferencias push, dispositivos y colas son privadas aun para un administrador global', async () => {
+  const [actor, outside] = await Promise.all([user(true), user(true)]);
+  await expectStatus(batch({token:'owner'}, setDocument(`platformAdmins/${actor.uid}`, {active:{booleanValue:true}})), 200);
+  for (const collection of ['pushDevices', 'pushTokenClaims', 'pushPreferences', 'pushDeliveries', 'notificationEvents',
+      'paperNoticeWindows', 'fakePushReceipts', 'accountInvitations']) {
+    const path = `${collection}/${actor.uid}`;
+    const stub = {marker:text('fixture')};
+    await expectStatus(batch({token:'owner'}, setDocument(path, stub)), 200);
+    for (const client of [actor, outside, null]) {
+      await expectStatus(read(client, path), 403);
+      await expectStatus(read(client, collection), 403);
+      await expectStatus(batch(client, setDocument(path, stub)), 403);
+    }
+  }
+});
+
 test('permisos del sorteo e historial se escriben exclusivamente desde el servicio', async () => {
   const [owner, admin, member, outsider] = await Promise.all([user(true), user(true), user(true), user(true)]);
   const group = groupKey();

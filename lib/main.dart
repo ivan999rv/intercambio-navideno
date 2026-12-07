@@ -6,10 +6,12 @@ import 'app/toco_app.dart';
 import 'core/services/firebase_startup.dart';
 import 'features/invitations/services/invitation_platform.dart';
 import 'features/invitations/services/pending_invitation.dart';
+import 'features/notifications/android_push.dart';
 
 void main() {
   final initialInvitationUri = takeInitialWebInvitation();
   WidgetsFlutterBinding.ensureInitialized();
+  registerAndroidBackgroundHandler();
   if (kIsWeb) usePathUrlStrategy();
   runApp(
     TocoApp(

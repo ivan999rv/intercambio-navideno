@@ -224,6 +224,38 @@ La consulta administrativa exige una sesión activa y comprueba membresía y con
 
 Para la revisión local, usa el SDK de Node 22 ya configurado y ejecuta `npm.cmd --prefix functions run build`. Con Auth, Firestore y Functions locales disponibles, abre Tocó con `flutter run -d chrome --dart-define=TOCO_USE_EMULATORS=true`. Si no hay emuladores activos, puedes iniciarlos con `firebase emulators:start --only auth,firestore,functions --project toco-aaae8`. Las pruebas automatizadas usan el lanzador aislado en `test/emulator` y el proyecto `demo-toco-reglas`.
 
+## Fase 3.9.3 en local
+
+Firestore conserva la campana en `users/{uid}/notifications` y los recibos en `notificationReads`. Las operaciones guardan avisos personales o un evento de grupo junto a la escritura de negocio. Functions reparte estos últimos por páginas usando las membresías vigentes. Las invitaciones dirigidas se envían desde **Invitaciones → Invitar a una cuenta de Tocó**, vencen en 24 horas y se aceptan con la misma cuenta verificada. Los enlaces y códigos abiertos siguen su flujo habitual.
+
+El reloj programado usa `America/Mexico_City` y se ejecuta cada hora. Solo consulta intercambios programados para el intervalo correspondiente. El estado, la fecha, las asignaciones finalizadas y la elegibilidad se comprueban en la transacción de cada recordatorio. Un cambio de fecha se refleja en la siguiente consulta. Se genera un aviso por cuenta y evento. Una hora omitida queda sin recordatorio retroactivo.
+
+Los cambios del papelito se comparan dentro de la hora de historial que Firestore permite consultar con precisión. La comparación aplica la misma proyección que el resultado personal, antes y después del cambio. Un mismo papelito agrupa cambios durante cinco minutos. La ventana, la cola y los mensajes no contienen el nombre ni las preferencias de la persona asignada. El cliente revalida la sesión y el servidor verifica de nuevo el destino antes de mostrar el papelito.
+
+`manageNotifications` asocia cada instalación a una cuenta activa y verificada. Android guarda localmente una vinculación aleatoria que comprueba antes de mostrar o abrir cada aviso. Firestore conserva en colecciones privadas las preferencias, el registro de dispositivos y una cola por dispositivo. La entrega se intenta hasta tres veces durante 24 horas. El identificador estable mantiene un único aviso visible durante reintentos. Si Android restringe la entrega, la campana interna sigue disponible.
+
+### Validación aislada
+
+Desde la raíz, con Node 22, Java y el CLI de Firebase en `PATH`:
+
+```powershell
+Set-Location -LiteralPath 'C:\Proyectos\intercambio_navideno'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1 -Notifications
+```
+
+El lanzador copia reglas e índices y compila en `.dart_tool` antes de iniciar el proyecto `demo-toco-reglas`. Auth usa 19099, Firestore 18080, Functions 15001 y Eventarc 19299. El reloj controlado solo responde a una cuenta global activa de este conjunto aislado. `fakePushReceipts` registra las entregas simuladas sin guardar tokens. El entorno manual `toco-aaae8` queda fuera de esta suite.
+
+Para revisar manualmente la campana en un **entorno desechable** que ya tenga cargada esta compilación, abre dos sesiones de Chrome con cuentas ficticias. Crea un intercambio desde una cuenta administradora y confirma que la otra recibe el aviso en tiempo real. Haz un sorteo, cambia un gusto compartido y comprueba que solo la cuenta autorizada recibe la novedad y puede abrir su papelito. Cambia un dato privado y comprueba que la campana conserva su estado. En Android, con la misma configuración local y permiso concedido, abre **Perfil → Notificaciones** para comprobar los interruptores. En web solo aparece la campana.
+
+### Requisitos pendientes para habilitar producción
+
+- Aprobar la publicación y habilitar el plan y APIs necesarios para Firebase Functions v2, Eventarc, Cloud Scheduler y Firebase Cloud Messaging HTTP v1. El proyecto se mantiene en Spark durante esta fase.
+- Preparar la cuenta de servicio de las funciones con acceso a Firestore, consulta de usuarios de Auth y envío por FCM. Configurar los permisos de invocación del Scheduler mediante su identidad administrada e instalar los índices y las políticas TTL del repositorio.
+- Habilitar la configuración de producción de la aplicación en la fase de publicación. Establecer `TOCO_NOTIFICATIONS_ENABLED=true` en Functions y compilar Android con `--dart-define=TOCO_ENABLE_ANDROID_PUSH=true` sin `TOCO_USE_EMULATORS`. Los datos locales y las credenciales de prueba no deben migrarse.
+- Confirmar con un Android autorizado la recepción real con la aplicación en primer plano, en segundo plano y cerrada. Android deja de entregar mensajes cuando el usuario fuerza la detención de la aplicación hasta que vuelve a abrirla. Revisar el permiso, los tres canales, la navegación y la desvinculación al cerrar sesión.
+
+FCM no tiene un cargo propio de envío. Los costos dependen de lecturas, escrituras, almacenamiento, eliminaciones TTL, ejecuciones de Functions, Eventarc y el trabajo único de Cloud Scheduler. Ver [precios de Firebase](https://firebase.google.com/pricing) y [funciones programadas](https://firebase.google.com/docs/functions/schedule-functions).
+
 ## Fase 3.9.2.1 en local
 
 - **Solicitudes** e **Historial** muestran identidades resueltas por el servidor. El panel obtiene el correo de Authentication y usa el nombre del perfil o el registrado en Authentication. Si la cuenta desaparece, mantiene el registro administrativo y muestra su identificador solo en el apartado técnico.

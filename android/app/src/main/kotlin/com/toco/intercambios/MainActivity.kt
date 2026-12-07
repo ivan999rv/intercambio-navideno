@@ -1,10 +1,12 @@
 package com.toco.intercambios
 
 import android.content.Intent
+import android.net.Uri
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -18,6 +20,19 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "com.toco.intercambios/notification_settings")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "openSettings") {
+                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    } else {
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    }
+                    startActivity(intent)
+                    result.success(null)
+                } else result.notImplemented()
+            }
         val preferences = getSharedPreferences("toco_invitations", MODE_PRIVATE)
         invitations = MethodChannel(messenger, "com.toco.intercambios/invitations").also { channel ->
             channel.setMethodCallHandler { call, result ->

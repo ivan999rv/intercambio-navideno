@@ -2,6 +2,7 @@ import {FieldValue, Timestamp, type DocumentData, type DocumentReference,
   type Firestore, type Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {type Actor, validId} from "./access";
+import {noticeRef} from "./notification-events";
 
 const actions = ["promote", "demote", "grant", "revoke", "leave"] as const;
 type Action = typeof actions[number];
@@ -65,6 +66,9 @@ export async function manageGroupAccess(db: Firestore, actor: Actor,
       if (role === member.role) return {changed: false};
       tx.update(memberRef, {role});
       if (grantDoc.exists) tx.delete(grantRef);
+      const eventId = group.collection("groupAccessEvents").doc().id;
+      tx.create(noticeRef(db, uid, eventId), {type: action === "promote" ? "groupAdminAdded" : "groupAdminRemoved",
+        groupId, groupName: groupDoc.get("name"), createdAt: FieldValue.serverTimestamp()});
       permissionChanged = granted;
     } else if (action === "leave") {
       tx.delete(memberRef);

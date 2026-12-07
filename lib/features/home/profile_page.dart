@@ -6,6 +6,8 @@ import '../auth/controllers/auth_controller.dart';
 import '../auth/widgets/auth_link.dart';
 import '../auth/widgets/auth_notices.dart';
 import '../dependents/models/dependent_profile.dart';
+import '../notifications/android_push_controller.dart';
+import '../notifications/push_settings_section.dart';
 import '../platform/platform_repository.dart';
 import '../platform/superadmin_page.dart';
 import '../profiles/personal_details.dart';
@@ -18,12 +20,14 @@ class ProfilePage extends StatelessWidget {
     required this.controller,
     this.repository,
     this.platform,
+    this.androidPush,
     super.key,
   });
 
   final AuthController controller;
   final PersonalProfilesRepository? repository;
   final PlatformRepository? platform;
+  final AndroidPushController? androidPush;
 
   Future<void> _rename(BuildContext context, String name) async {
     final changed = await showDialog<String>(
@@ -90,6 +94,7 @@ class ProfilePage extends StatelessWidget {
             header: header,
           ),
         AuthNotices(message: controller.message, busy: controller.busy),
+        if (androidPush case final push?) PushSettingsSection(controller: push),
         if (platform case final store?)
           StreamBuilder<bool>(
             stream: store.watchAdmin(user.uid),

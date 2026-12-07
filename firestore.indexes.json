@@ -2,6 +2,22 @@
   "indexes": [
     {
       "collectionGroup": "exchanges",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "date", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "pushDevices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "uid", "order": "ASCENDING" },
+        { "fieldPath": "expireAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "exchanges",
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "status", "order": "ASCENDING" },
@@ -34,5 +50,17 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "assignments", "fieldPath": "recipientId", "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION" },
+      { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+    ] },
+    { "collectionGroup": "pushDevices", "fieldPath": "token", "indexes": [] },
+    { "collectionGroup": "pushDevices", "fieldPath": "expireAt", "ttl": true },
+    { "collectionGroup": "pushTokenClaims", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "pushDeliveries", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "paperNoticeWindows", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "accountInvitations", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "accountInviteSlots", "fieldPath": "expiresAt", "ttl": true, "indexes": [] }
+  ]
 }

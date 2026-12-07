@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/theme/toco_theme.dart';
 import '../../../shared/widgets/toco_feedback.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
+import '../../auth/validators/auth_validators.dart';
 import '../../groups/repositories/workspace_repository.dart';
+import '../../notifications/notification_repository.dart';
 import '../models/group_invitation.dart';
 import '../services/invitation_platform.dart';
 
@@ -43,6 +45,54 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
     await widget.repository.createInvitation(widget.groupId, widget.uid);
     if (mounted) _refresh();
   });
+
+  Future<void> _inviteAccount(NotificationRepository notifications) async {
+    final form = GlobalKey<FormState>();
+    var email = '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Invitar por correo'),
+        scrollable: true,
+        content: Form(
+          key: form,
+          child: TextFormField(
+            decoration: workspaceField('Correo electrónico'),
+            keyboardType: TextInputType.emailAddress,
+            onChanged: (value) => email = value.trim(),
+            validator: AuthValidators.email,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState?.validate() == true) {
+                Navigator.pop(context, true);
+              }
+            },
+            child: const Text('Enviar invitación'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await act(() async {
+      await notifications.invite(widget.groupId, email);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Si el correo corresponde a una cuenta verificada de Tocó, recibirá la invitación en su campana.',
+            ),
+          ),
+        );
+      }
+    });
+  }
 
   void _revoke(String code) => act(() async {
     await widget.repository.revokeInvitation(code);
@@ -150,6 +200,14 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
         icon: const Icon(Icons.person_add_alt_1_outlined),
         label: const Text('Generar invitación'),
       ),
+      if (widget.repository case final NotificationWorkspace repository)
+        OutlinedButton.icon(
+          onPressed: busy
+              ? null
+              : () => _inviteAccount(repository.notifications),
+          icon: const Icon(Icons.mail_outline),
+          label: const Text('Invitar a una cuenta de Tocó'),
+        ),
       WorkspaceNotice(message: failure, busy: busy),
       const WorkspaceHeading('Invitaciones del grupo'),
       FutureBuilder<List<GroupInvitation>>(

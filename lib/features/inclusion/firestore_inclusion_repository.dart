@@ -98,21 +98,28 @@ class FirestoreInclusionRepository implements InclusionRepository {
         .distinct();
   }
 
-  TocoNotification _notification(_Doc doc, {bool administrative = false}) =>
-      TocoNotification(
-        id: doc.id,
-        type: NotificationType.values.byName(doc['type'] as String),
-        groupId: doc['groupId'] as String,
-        groupName: doc['groupName'] as String,
-        requestId: doc.data()['requestId'] as String?,
-        dependentName: doc.data()['dependentName'] as String?,
-        requesterName: doc.data()['requesterName'] as String?,
-        exchangeId: doc.data()['exchangeId'] as String?,
-        exchangeName: doc.data()['exchangeName'] as String?,
-        createdAt: (doc['createdAt'] as Timestamp).toDate(),
-        administrative: administrative,
-        reason: doc.data()['reason'] as String?,
-      );
+  TocoNotification? _notification(_Doc doc, {bool administrative = false}) {
+    final data = doc.data();
+    final type = NotificationType.values
+        .where((type) => type.name == data['type'])
+        .firstOrNull;
+    final created = data['createdAt'];
+    if (type == null || created is! Timestamp) return null;
+    return TocoNotification(
+      id: doc.id,
+      type: type,
+      groupId: data['groupId'] as String? ?? '',
+      groupName: data['groupName'] as String? ?? '',
+      requestId: doc.data()['requestId'] as String?,
+      dependentName: doc.data()['dependentName'] as String?,
+      requesterName: doc.data()['requesterName'] as String?,
+      exchangeId: doc.data()['exchangeId'] as String?,
+      exchangeName: doc.data()['exchangeName'] as String?,
+      createdAt: created.toDate(),
+      administrative: administrative || data['administrative'] == true,
+      reason: doc.data()['reason'] as String?,
+    );
+  }
 
   @override
   Stream<NotificationInbox> watchInbox(String uid) {
@@ -134,7 +141,14 @@ class FirestoreInclusionRepository implements InclusionRepository {
       if (!active || !loadedPersonal || !loadedReads || !loadedMemberships) {
         return;
       }
-      final all = [...personal, ...events.values.expand((items) => items)]
+      final unique = {
+        for (final event in personal)
+          if (!event.administrative || admin.containsKey(event.groupId))
+            event.id: event,
+        for (final event in events.values.expand((items) => items))
+          event.id: event,
+      };
+      final all = unique.values.toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
       output.add(NotificationInbox(all, read, Map.of(pending)));
     }
@@ -170,6 +184,7 @@ class FirestoreInclusionRepository implements InclusionRepository {
           _watch(_group(id).collection('joinEvents')).listen((docs) {
             events[id] = docs
                 .map((doc) => _notification(doc, administrative: true))
+                .whereType<TocoNotification>()
                 .toList();
             emit();
           }, onError: (Object error) => adminError(id, error)),
@@ -185,7 +200,10 @@ class FirestoreInclusionRepository implements InclusionRepository {
       onListen: () {
         subscriptions.addAll([
           _watch(account.collection('notifications')).listen((docs) {
-            personal = docs.map(_notification).toList();
+            personal = docs
+                .map(_notification)
+                .whereType<TocoNotification>()
+                .toList();
             loadedPersonal = true;
             emit();
           }, onError: report),

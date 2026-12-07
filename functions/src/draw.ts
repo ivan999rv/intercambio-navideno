@@ -1,4 +1,5 @@
 import {randomBytes} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
 import {FieldValue, Timestamp, type DocumentData, type DocumentReference,
   type DocumentSnapshot, type Firestore, type Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
@@ -6,6 +7,8 @@ import {type Actor, validId} from "./access";
 import {type Edge, canMatchDraw, sampleDraw, maxParticipants} from "./matching";
 import {discloseGiftProfile} from "./gift-profile";
 import {requireRevealAccess} from "./group-access";
+import {eventKey, noticeRef, reminders} from "./notification-events";
+import {mexicoCalendarDay} from "./platform-limits";
 
 type Enrollment = {
   id: string;
@@ -316,6 +319,11 @@ export async function participantPreferences(db: Firestore, actor: Actor, locati
   });
 }
 
+function giftName(target: Candidate, user: DocumentData | undefined, fallback: string) {
+  if (target.dependentId) return target.name;
+  return validName(user?.displayName) ? user.displayName : fallback;
+}
+
 export async function personalResult(db: Firestore, actor: Actor, location: Location, giverId: string,
     includeProfile = false) {
   const refs = references(db, location);
@@ -339,13 +347,16 @@ export async function personalResult(db: Firestore, actor: Actor, location: Loca
     const target = recipient && recipient.registeredAt.isEqual(assignment.recipientRegisteredAt) ?
       await eligible(db, read, refs, recipient) : null;
     let disclosed: ReturnType<typeof discloseGiftProfile> = {notes: null};
+    let recipientName = assignment.recipientName;
     if (target) {
       const user = db.collection("users").doc(target.ownerUid);
       const owner = target.dependentId ? user.collection("dependents").doc(target.dependentId) : user;
-      const [specific, profile] = await Promise.all([
+      const [specific, profile, account] = await Promise.all([
         read(recipientRef.collection("private").doc("preferences")),
         read(owner.collection("personal").doc("gifts")),
+        target.dependentId ? undefined : read(user),
       ]);
+      recipientName = giftName(target, account, recipientName);
       disclosed = discloseGiftProfile(profile,
         specific && sameTime(specific.registeredAt, assignment.recipientRegisteredAt) ? specific : undefined,
         includeProfile, target.dependentId ? {age: target.age} : undefined);
@@ -354,6 +365,168 @@ export async function personalResult(db: Firestore, actor: Actor, location: Loca
     if (!(date instanceof Timestamp)) throw inconsistent();
     const budget = exchange?.budgetCents;
     const budgetCents = Number.isSafeInteger(budget) && budget > 0 && budget <= 100000000 ? budget : null;
-    return {recipientName: assignment.recipientName, ...disclosed, budgetCents, deliveryDate: date.toMillis()};
+    return {recipientName, ...disclosed, budgetCents, deliveryDate: date.toMillis()};
+  });
+}
+
+const dayMillis = 86_400_000;
+
+function notificationDraw(data?: DocumentData) {
+  if (!data || !["drawn", "finished"].includes(data.status) || !(data.date instanceof Timestamp)) return null;
+  try { return requireDraw(data); } catch { return null; }
+}
+
+async function currentGiver(db: Firestore, tx: Transaction, read: ReturnType<typeof reader>, refs: Refs,
+    row: DocumentSnapshot, drawId: string) {
+  const assignment = readAssignment(row, drawId);
+  const giver = enrollment(await tx.get(refs.registrations.doc(row.id)));
+  if (!giver || giver.ownerUid !== assignment.ownerUid || !giver.registeredAt.isEqual(assignment.giverRegisteredAt)) return null;
+  return eligible(db, read, refs, giver);
+}
+
+export async function canOpenPaperNotice(db: Firestore, location: Location, uid: string, giverId: string, now: Date) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    const read = reader(tx);
+    const [exchange, row] = await Promise.all([read(refs.exchange), tx.get(refs.assignments.doc(giverId))]);
+    const draw = notificationDraw(exchange);
+    if (!draw || !row.exists || exchange!.date.toMillis() < mexicoCalendarDay(now)) return false;
+    const giver = await currentGiver(db, tx, read, refs, row, draw.drawId);
+    if (giver?.ownerUid !== uid) return false;
+    const assignment = readAssignment(row, draw.drawId);
+    const recipient = enrollment(await tx.get(refs.registrations.doc(assignment.recipientId)));
+    return !!recipient && recipient.registeredAt.isEqual(assignment.recipientRegisteredAt) && !!await eligible(db, read, refs, recipient);
+  });
+}
+
+export async function reminderForExchange(db: Firestore, location: Location, date: number,
+    template: typeof reminders[number], now: Date, dueAt: Date) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    const read = reader(tx);
+    const [exchange, group] = await Promise.all([read(refs.exchange), read(refs.group)]);
+    const draw = notificationDraw(exchange);
+    if (!draw || !group || exchange!.date.toMillis() !== date || exchange!.drawnAt.toMillis() > dueAt.getTime() ||
+        (exchange!.updatedAt instanceof Timestamp && exchange!.updatedAt.toMillis() > dueAt.getTime())) return 0;
+    const rows = await tx.get(refs.assignments.limit(maxParticipants + 1));
+    if (rows.size !== draw.drawCount) return 0;
+    const recipients = new Set((await Promise.all(rows.docs.map(row => currentGiver(db, tx, read, refs, row, draw.drawId))))
+      .flatMap(giver => giver ? [giver.ownerUid] : []));
+    if (recipients.size === 0) return 0;
+    const id = eventKey("reminder", refs.exchange.path, draw.drawId, template.type);
+    const notices = await tx.getAll(...[...recipients].map(uid => noticeRef(db, uid, id)));
+    const missing = notices.filter(doc => !doc.exists);
+    for (const doc of missing) tx.create(doc.ref, {type: template.type, ...location, groupName: group.name,
+      exchangeName: exchange!.name, createdAt: Timestamp.fromDate(now), deliveryDate: Timestamp.fromMillis(date)});
+    return missing.length;
+  });
+}
+
+const mexicoClock = new Intl.DateTimeFormat("en-GB", {timeZone: "America/Mexico_City", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit"});
+
+export function reminderSlots(now: Date) {
+  const [hour, min, sec] = mexicoClock.format(now).split(":").map(Number);
+  const calendarDay = mexicoCalendarDay(now);
+  const elapsed = (min * 60 + sec) * 1000 + now.getUTCMilliseconds();
+  const dueAt = new Date(now.getTime() - elapsed);
+  return reminders.filter(item => item.hour === hour).map(template =>
+    ({template, date: calendarDay - template.days * dayMillis, dueAt}));
+}
+
+export async function runReminders(db: Firestore, now: Date) {
+  let delivered = 0;
+  for (const {template, date, dueAt} of reminderSlots(now)) {
+    const query = db.collectionGroup("exchanges").where("date", "==", Timestamp.fromMillis(date))
+      .where("status", "in", ["drawn", "finished"]).limit(100);
+    let page = await query.get();
+    while (!page.empty) {
+      for (const exchange of page.docs) {
+        const group = exchange.ref.parent.parent;
+        if (group?.parent.path === "groups") {
+          delivered += await reminderForExchange(db, {groupId: group.id, exchangeId: exchange.id}, date, template, now, dueAt);
+        }
+      }
+      if (page.size < 100) break;
+      page = await query.startAfter(page.docs.at(-1)!).get();
+    }
+  }
+  return delivered;
+}
+
+type ProfileChange = {recipientId: string; at: Timestamp; location?: Location};
+
+export async function notifyPaperChanges(db: Firestore, change: ProfileChange, now = new Date()) {
+  const since = now.getTime() - change.at.toMillis();
+  // Point-in-time Firestore reads are available for the prior hour.
+  if (since >= dayMillis / 24 || since < 0) return 0;
+  const query = (change.location ? references(db, change.location).assignments : db.collectionGroup("assignments"))
+    .where("recipientId", "==", change.recipientId).limit(100);
+  let created = 0;
+  let page = await query.get();
+  while (!page.empty) {
+    for (const row of page.docs) {
+      const exchangeRef = row.ref.parent.parent;
+      const groupRef = exchangeRef?.parent.parent;
+      if (exchangeRef && exchangeRef.parent.id === "exchanges" && groupRef?.parent.path === "groups") {
+        created += await paperChangeForAssignment(db, {groupId: groupRef.id, exchangeId: exchangeRef.id}, row.ref, change, now);
+      }
+    }
+    if (page.size < 100) break;
+    page = await query.startAfter(page.docs.at(-1)!).get();
+  }
+  return created;
+}
+
+async function paperProjectionAt(db: Firestore, refs: Refs, assignment: Assignment, at: Timestamp) {
+  return db.runTransaction(async tx => {
+    const read = reader(tx);
+    const recipientRef = refs.registrations.doc(assignment.recipientId);
+    const recipient = enrollment(await tx.get(recipientRef));
+    if (!recipient || !recipient.registeredAt.isEqual(assignment.recipientRegisteredAt)) return null;
+    const target = await eligible(db, read, refs, recipient);
+    if (!target) return null;
+    const user = db.collection("users").doc(target.ownerUid);
+    const owner = target.dependentId ? user.collection("dependents").doc(target.dependentId) : user;
+    const [profile, specific, basic] = await Promise.all([read(owner.collection("personal").doc("gifts")),
+      read(recipientRef.collection("private").doc("preferences")), target.dependentId ? undefined : read(user)]);
+    return {name: giftName(target, basic, assignment.recipientName), ...discloseGiftProfile(profile,
+      specific && sameTime(specific.registeredAt, recipient.registeredAt) ? specific : undefined,
+      true, target.dependentId ? {age: target.age} : undefined)};
+  }, {readOnly: true, readTime: at});
+}
+
+async function paperChangeForAssignment(db: Firestore, location: Location, rowRef: DocumentReference,
+    change: ProfileChange, now: Date) {
+  const refs = references(db, location);
+  return db.runTransaction(async (tx) => {
+    const read = reader(tx);
+    const [exchange, group, row] = await Promise.all([read(refs.exchange), read(refs.group), tx.get(rowRef)]);
+    const draw = notificationDraw(exchange);
+    if (!draw || !group || !row.exists || row.get("recipientId") !== change.recipientId ||
+        exchange!.date.toMillis() < mexicoCalendarDay(now) || change.at.toMillis() <= exchange!.drawnAt.toMillis()) return 0;
+    const assignment = readAssignment(row, draw.drawId);
+    const [giver, recipient] = await Promise.all([
+      currentGiver(db, tx, read, refs, row, draw.drawId), tx.get(refs.registrations.doc(change.recipientId)),
+    ]);
+    const entry = enrollment(recipient);
+    if (!entry || !entry.registeredAt.isEqual(assignment.recipientRegisteredAt) || !giver || giver.ownerUid === entry.ownerUid) return 0;
+    const target = await eligible(db, read, refs, entry);
+    if (!target) return 0;
+    const windowRef = db.collection("paperNoticeWindows").doc(eventKey(refs.exchange.path, draw.drawId, giver.id));
+    const window = await tx.get(windowRef);
+    const at = Math.floor(change.at.toMillis());
+    if (at < (window.get("until")?.toMillis() ?? 0)) return 0;
+    const currentTime = change.at;
+    const previousTime = new Timestamp(currentTime.seconds - (currentTime.nanoseconds < 1000 ? 1 : 0),
+      (currentTime.nanoseconds + 999_999_000) % 1_000_000_000);
+    const [before, after] = await Promise.all([paperProjectionAt(db, refs, assignment, previousTime),
+      paperProjectionAt(db, refs, assignment, currentTime)]);
+    if (!before || !after || isDeepStrictEqual(before, after)) return 0;
+    const id = eventKey("paper", windowRef.id, String(at));
+    tx.set(windowRef, {until: Timestamp.fromMillis(at + 5 * 60 * 1000),
+      expireAt: Timestamp.fromMillis(exchange!.date.toMillis() + 7 * dayMillis)});
+    tx.create(noticeRef(db, giver.ownerUid, id), {type: "paperUpdated", ...location, groupName: group.name,
+      exchangeName: exchange!.name, giverId: giver.id, createdAt: Timestamp.fromDate(now)});
+    return 1;
   });
 }

@@ -4,6 +4,7 @@ import {type Actor, validId} from "./access";
 import {accessRef, adminRef, boundedText, dataObject, mode, settingsRef} from "./platform";
 import {activeExchanges, effectiveLimits, mexicoCalendarDay} from "./platform-limits";
 import {maxParticipants} from "./matching";
+import {enqueueActivity} from "./notification-events";
 
 const stamp = () => FieldValue.serverTimestamp();
 const editable = ["draft", "open", "closed"];
@@ -84,6 +85,7 @@ async function editExchange(db: Firestore, actor: Actor, data: Record<string, un
   const exchange = exchanges.doc(id);
   const lock = db.collection("platformLocks").doc("exchange_" + groupId);
   const today = mexicoCalendarDay(new Date());
+  const noticeId = db.collection("notificationEvents").doc().id;
   return db.runTransaction(async tx => {
     const ownerUid = await requireManager(tx, group, actor.uid);
     const [previous, configuration, owner, deletion] = await tx.getAll(exchange, settingsRef(db), accessRef(db, ownerUid),
@@ -97,6 +99,10 @@ async function editExchange(db: Firestore, actor: Actor, data: Record<string, un
     }
     const date = Timestamp.fromMillis(rawDate);
     const oldDate = previous.get("date");
+    const dateChanged = !same(oldDate, date);
+    const changed = dateChanged || name !== previous.get("name") || description !== previous.get("description") ||
+      (budget ?? null) !== (previous.get("budgetCents") ?? null);
+    if (!creating && !changed) return {id};
     const wasActive = oldDate instanceof Timestamp && oldDate.toMillis() >= today;
     if (rawDate >= today && (creating || !wasActive)) {
       const max = effectiveLimits(configuration, owner).exchanges;
@@ -110,7 +116,29 @@ async function editExchange(db: Firestore, actor: Actor, data: Record<string, un
     } else {
       tx.update(exchange, {name, description, date, updatedAt: stamp(), budgetCents: budget ?? FieldValue.delete()});
     }
+    enqueueActivity(tx, db, noticeId, {type: creating ? "exchangeCreated" : dateChanged ? "exchangeRescheduled" : "exchangeEdited",
+      groupId, actorUid: actor.uid, exchangeId: id, exchangeName: name});
     return {id};
+  });
+}
+
+async function cancelExchange(db: Firestore, actor: Actor, data: Record<string, unknown>) {
+  const {groupId, exchangeId} = data;
+  if (!groupKey(groupId) || !validId(exchangeId, 80)) throw new HttpsError("invalid-argument", "Intercambio inválido.");
+  const group = db.collection("groups").doc(groupId);
+  const exchange = group.collection("exchanges").doc(exchangeId);
+  const notice = db.collection("notificationEvents").doc();
+  return db.runTransaction(async (tx) => {
+    await requireManager(tx, group, actor.uid);
+    const current = await tx.get(exchange);
+    if (current.get("status") === "canceled") return {id: exchangeId};
+    if (!editable.includes(current.get("status"))) {
+      throw new HttpsError("failed-precondition", "El intercambio ya no admite cambios.");
+    }
+    tx.update(exchange, {status: "canceled", updatedAt: stamp()});
+    enqueueActivity(tx, db, notice.id, {type: "exchangeCanceled", groupId, actorUid: actor.uid,
+      exchangeId, exchangeName: current.get("name")});
+    return {id: exchangeId};
   });
 }
 
@@ -188,6 +216,7 @@ export async function resourceAction(db: Firestore, actor: Actor, value: unknown
     case "createGroup": return createGroup(db, actor, data);
     case "createExchange": return editExchange(db, actor, data, true);
     case "editExchange": return editExchange(db, actor, data, false);
+    case "cancelExchange": return cancelExchange(db, actor, data);
     case "selection": return selection(db, actor, data);
     default: throw new HttpsError("invalid-argument", "Operación inválida.");
   }

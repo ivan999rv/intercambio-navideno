@@ -13,18 +13,26 @@ import '../../features/groups/models/family_group.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/invitations/models/group_invitation.dart';
 import '../../features/inclusion/inclusion_repository.dart';
+import '../../features/notifications/android_push_controller.dart';
+import '../../features/notifications/notification_repository.dart';
 import '../../features/profiles/personal_profiles_repository.dart';
 import '../../features/platform/platform_repository.dart';
 import 'workspace_callable.dart';
 
 class FirestoreWorkspaceRepository
-    implements WorkspaceRepository, LiveWorkspaceRepository, PlatformWorkspace {
+    implements
+        WorkspaceRepository,
+        LiveWorkspaceRepository,
+        PlatformWorkspace,
+        NotificationWorkspace,
+        PushWorkspace {
   const FirestoreWorkspaceRepository(
     this._db,
     this._functions,
     this._auth, {
     this.drawResults,
     this.inclusion,
+    this.androidPush,
   });
 
   final FirebaseFirestore _db;
@@ -37,6 +45,13 @@ class FirestoreWorkspaceRepository
 
   @override
   final InclusionRepository? inclusion;
+
+  @override
+  final AndroidPushController? androidPush;
+
+  @override
+  NotificationRepository get notifications =>
+      FunctionsNotificationRepository(_functions, _auth);
 
   @override
   PersonalProfilesRepository get personalProfiles =>
@@ -476,28 +491,13 @@ class FirestoreWorkspaceRepository
   }
 
   @override
-  Future<void> cancelExchange(String groupId, String exchangeId) =>
-      _changeOpenExchange(groupId, exchangeId, {
-        'status': ExchangeStatus.canceled.name,
-      });
-
-  Future<void> _changeOpenExchange(
-    String groupId,
-    String exchangeId,
-    Map<String, Object> fields,
-  ) => _db.runTransaction((tx) async {
-    final reference = _exchanges(groupId).doc(exchangeId);
-    final doc = await tx.get(reference);
-    if (!doc.exists ||
-        doc.data()?['status'] == 'deleting' ||
-        !_exchange(doc).status.isEditable) {
-      throw const WorkspaceFailure('El intercambio ya no admite cambios.');
-    }
-    tx.update(reference, {
-      ...fields,
-      'updatedAt': FieldValue.serverTimestamp(),
+  Future<void> cancelExchange(String groupId, String exchangeId) async {
+    await callWorkspace(_functions, _auth, 'manageResources', {
+      'action': 'cancelExchange',
+      'groupId': groupId,
+      'exchangeId': exchangeId,
     });
-  });
+  }
 
   @override
   Stream<List<GiftExchange>> watchExchanges(String groupId) =>

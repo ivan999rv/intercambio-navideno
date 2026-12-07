@@ -18,6 +18,7 @@ class PersonalDrawPage extends StatefulWidget {
     required this.exchangeId,
     required this.giver,
     this.exchangeName,
+    this.openFromNotification = false,
     super.key,
   });
 
@@ -26,6 +27,7 @@ class PersonalDrawPage extends StatefulWidget {
   final String exchangeId;
   final DrawGiver giver;
   final String? exchangeName;
+  final bool openFromNotification;
 
   @override
   State<PersonalDrawPage> createState() => _PersonalDrawPageState();
@@ -52,6 +54,13 @@ class _PersonalDrawPageState extends State<PersonalDrawPage>
         if (state != AppLifecycleState.resumed) _conceal();
       },
     );
+    if (widget.openFromNotification) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+          _reveal(animate: false);
+        }
+      });
+    }
   }
 
   @override
@@ -138,7 +147,7 @@ class _PersonalDrawPageState extends State<PersonalDrawPage>
     includeProfile: true,
   );
 
-  Future<void> _reveal() async {
+  Future<void> _reveal({bool animate = true}) async {
     if (_step != _PaperStep.closed || busy) return;
     final ticket = _generation;
     final restoreFocus = _paperFocus.hasFocus || _keyboard;
@@ -146,7 +155,7 @@ class _PersonalDrawPageState extends State<PersonalDrawPage>
     await act(() async {
       final (result, finished) = await (
         _read(),
-        _play(const Duration(milliseconds: 740)),
+        animate ? _play(const Duration(milliseconds: 740)) : Future.value(true),
       ).wait;
       if (!finished || !_current(ticket)) return;
       setState(() {

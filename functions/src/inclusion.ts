@@ -1,6 +1,7 @@
 import {Timestamp, type DocumentData, type Firestore} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import type {Actor} from "./access";
+import {enqueueActivity} from "./notification-events";
 
 const day = 24 * 60 * 60 * 1000;
 const actions = ["submit", "remind", "cancel", "approve", "reject"] as const;
@@ -69,7 +70,11 @@ export async function manageInclusion(
 
     function event(type: string, requestId: string, entry: DocumentData, recipient?: string, note?: string) {
       const inbox = recipient ? db.collection("users").doc(recipient).collection("notifications") : events;
-      tx.create(inbox.doc(), {
+      const ref = inbox.doc();
+      if (!recipient && (type === "requested" || type === "reminded")) {
+        enqueueActivity(tx, db, ref.id, {type, groupId, groupName, requestId, actorUid: actor.uid, managersOnly: true}, now);
+      }
+      tx.create(ref, {
         type, groupId, groupName, requestId, dependentId: entry.dependentId,
         dependentName: entry.dependentName, requesterName: entry.requesterName,
         createdAt: now, ...(note ? {reason: note} : {}),
@@ -79,7 +84,7 @@ export async function manageInclusion(
       tx.update(requests.doc(requestId), {
         status, resolvedAt: now, resolvedBy: actor.uid, ...(note ? {reason: note} : {}),
       });
-      if (status !== "canceled" || actor.uid !== entry.guardianUid) {
+      if (actor.uid !== entry.guardianUid) {
         event(status, requestId, entry, entry.guardianUid, note);
       } else {
         event(status, requestId, entry);

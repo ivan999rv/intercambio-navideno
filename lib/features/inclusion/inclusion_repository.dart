@@ -1,3 +1,5 @@
+import '../notifications/notification_repository.dart';
+
 enum InclusionStatus {
   pending('Pendiente de autorización'),
   accepted('Incorporación autorizada'),
@@ -48,7 +50,20 @@ enum NotificationType {
   creationApproved,
   creationRejected,
   creationGranted,
-  creationRevoked;
+  creationRevoked,
+  exchangeCreated,
+  exchangeEdited,
+  exchangeRescheduled,
+  exchangeCanceled,
+  accountInvitation,
+  groupAdminAdded,
+  groupAdminRemoved,
+  reminderWeek,
+  reminderThree,
+  reminderTomorrow,
+  reminderToday,
+  reminderThanks,
+  paperUpdated;
 
   String get title => switch (this) {
     requested => 'Nueva solicitud',
@@ -62,9 +77,52 @@ enum NotificationType {
     creationRejected => 'Solicitud para crear grupos rechazada',
     creationGranted => 'Puedes crear grupos',
     creationRevoked => 'Autorización para crear grupos retirada',
+    exchangeCreated => 'Nuevo intercambio',
+    exchangeEdited => 'Se actualizó un intercambio',
+    exchangeRescheduled => 'Cambió la fecha de un intercambio',
+    exchangeCanceled => 'Se canceló un intercambio',
+    accountInvitation => 'Tienes una invitación a un grupo',
+    groupAdminAdded => 'Te designaron administrador de un grupo',
+    groupAdminRemoved => 'Cambió tu rol en un grupo',
+    reminderWeek => '¡Ya casi es el intercambio!',
+    reminderThree => '¡Solo faltan 3 días!',
+    reminderTomorrow => '¡Mañana es el intercambio!',
+    reminderToday => '¡Llegó el gran día!',
+    reminderThanks => '¡Gracias por compartir!',
+    paperUpdated => '¡Tu papelito tiene novedades!',
   };
 
-  bool get platformNotice => index >= creationRequested.index;
+  String? get body => switch (this) {
+    reminderWeek => 'Tienes una semana para preparar tu regalo. Consulta tu papelito y encuentra la sorpresa perfecta.',
+    reminderThree =>
+      '¿Ya tienes listo tu regalo? El intercambio está cada vez más cerca.',
+    reminderTomorrow => 'Prepara tu regalo y disfruta la emoción de compartir.',
+    reminderToday =>
+      'Hoy es el intercambio. Es momento de compartir las sorpresas.',
+    reminderThanks =>
+      'Esperamos que hayas disfrutado la magia de regalar con Tocó.',
+    paperUpdated => 'La persona que te Tocó ha actualizado su información. Consulta las novedades antes de elegir su regalo.',
+    _ => null,
+  };
+
+  PushCategory get category => switch (this) {
+    reminderWeek ||
+    reminderThree ||
+    reminderTomorrow ||
+    reminderToday ||
+    reminderThanks => PushCategory.reminders,
+    paperUpdated => PushCategory.paper,
+    _ => PushCategory.activity,
+  };
+
+  bool get platformNotice => switch (this) {
+    creationRequested ||
+    creationApproved ||
+    creationRejected ||
+    creationGranted ||
+    creationRevoked => true,
+    _ => false,
+  };
 }
 
 class TocoNotification {

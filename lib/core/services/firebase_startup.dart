@@ -10,11 +10,14 @@ import '../../features/auth/services/firebase_auth_service.dart';
 import '../../features/exchanges/repositories/functions_draw_results_repository.dart';
 import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/inclusion/firestore_inclusion_repository.dart';
+import '../../features/notifications/android_push.dart';
+import '../../features/notifications/notification_repository.dart';
 import '../../firebase_options.dart';
 import 'firestore_workspace_repository.dart';
 
 const useFirebaseEmulators = bool.fromEnvironment('TOCO_USE_EMULATORS');
 Future<void>? _emulatorSetup;
+AndroidPush? _androidPush;
 
 Future<void> initializeFirebase() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
@@ -22,6 +25,15 @@ Future<void> initializeFirebase() async {
     await (_emulatorSetup ??= _connectEmulators());
   }
   await FirebaseAuth.instance.setLanguageCode('es');
+  if (supportsAndroidPush) {
+    await (_androidPush ??= AndroidPush(
+      FunctionsNotificationRepository(
+        FirebaseFunctions.instance,
+        FirebaseAuth.instance,
+      ),
+      FirebaseAuth.instance,
+    )).start();
+  }
 }
 
 Future<void> _connectEmulators() async {
@@ -55,6 +67,7 @@ AuthController createAuthController() => AuthController(
   FirebaseAuthService(
     FirebaseAuth.instance,
     useEmulators: useFirebaseEmulators,
+    beforeSignOut: _androidPush?.controller.beforeSignOut,
   ),
   useFirebaseEmulators
       ? FirestoreProfileRepository(FirebaseFirestore.instance)
@@ -66,6 +79,7 @@ WorkspaceRepository? createWorkspaceRepository() => useFirebaseEmulators
         FirebaseFirestore.instance,
         FirebaseFunctions.instance,
         FirebaseAuth.instance,
+        androidPush: _androidPush?.controller,
         inclusion: FirestoreInclusionRepository(
           FirebaseFirestore.instance,
           FirebaseFunctions.instance,

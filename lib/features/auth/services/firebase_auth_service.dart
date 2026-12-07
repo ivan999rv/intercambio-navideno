@@ -7,10 +7,15 @@ import '../models/auth_user.dart';
 import '../repositories/auth_repository.dart';
 
 class FirebaseAuthService implements AuthRepository {
-  FirebaseAuthService(this._auth, {required this.useEmulators});
+  FirebaseAuthService(
+    this._auth, {
+    required this.useEmulators,
+    this.beforeSignOut,
+  });
 
   final FirebaseAuth _auth;
   final bool useEmulators;
+  final Future<void> Function()? beforeSignOut;
   static bool _googleInitialized = false;
 
   @override
@@ -147,6 +152,7 @@ class FirebaseAuthService implements AuthRepository {
 
   @override
   Future<void> signOut() async {
+    await beforeSignOut?.call();
     await _run(_auth.signOut);
     if (_googleInitialized) {
       try {
