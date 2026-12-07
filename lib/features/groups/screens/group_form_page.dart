@@ -11,12 +11,14 @@ class GroupFormPage extends StatefulWidget {
     required this.repository,
     required this.user,
     this.existing,
+    this.create,
     super.key,
   });
 
   final WorkspaceRepository repository;
   final AuthUser user;
   final FamilyGroup? existing;
+  final Future<String> Function(String, String)? create;
 
   @override
   State<GroupFormPage> createState() => _GroupFormPageState();
@@ -44,11 +46,12 @@ class _GroupFormPageState extends State<GroupFormPage>
     act(() async {
       final existing = widget.existing;
       final id = existing == null
-          ? await widget.repository.createGroup(
-              widget.user,
-              _name.text,
-              _description.text,
-            )
+          ? await (widget.create?.call(_name.text, _description.text) ??
+                widget.repository.createGroup(
+                  widget.user,
+                  _name.text,
+                  _description.text,
+                ))
           : existing.id;
       if (existing != null) {
         await widget.repository.editGroup(id, _name.text, _description.text);

@@ -7,8 +7,16 @@ import {finalize, listDrawGivers, listOwnGifts, participantPreferences, personal
 import {deleteExchange as removeExchange} from "./exchange-deletion";
 import {groupAccessRequest, manageGroupAccess as updateGroupAccess} from "./group-access";
 import {inclusionRequest, manageInclusion as updateInclusion} from "./inclusion";
+import {platformAction} from "./platform";
+import {resourceAction} from "./platform-resources";
 
 initializeApp();
+
+export const managePlatform = onCall({region: "us-central1"}, (request) => safe(async () =>
+  platformAction(getFirestore(), await activeActor(request), request.data)));
+
+export const manageResources = onCall({region: "us-central1"}, (request) => safe(async () =>
+  resourceAction(getFirestore(), await activeActor(request), request.data)));
 
 export const manageInclusion = onCall({region: "us-central1"}, (request) => safe(async () => {
   const actor = await activeActor(request);

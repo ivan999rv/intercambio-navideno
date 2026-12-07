@@ -108,6 +108,54 @@ void main() {
   });
 
   testWidgets(
+    'centra el dibujo y su signo sin superposición en móvil y escritorio',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final startup = Completer<void>();
+      await tester.pumpWidget(_toco(initialize: () => startup.future));
+      await tester.pump(const Duration(milliseconds: 1400));
+
+      final logo = inWelcome(find.byType(Image));
+      Rect visibleArtwork() {
+        final canvas = tester.getRect(logo);
+        return Rect.fromLTRB(
+          canvas.left + canvas.width * 296 / 2172,
+          canvas.top,
+          canvas.left + canvas.width * 1866 / 2172,
+          canvas.bottom,
+        );
+      }
+
+      for (final (viewport, canvasWidth, textScale) in [
+        (const Size(320, 640), 272.0, 1.0),
+        (const Size(320, 640), 272.0, 2.0),
+        (const Size(1440, 900), 320.0, 1.0),
+      ]) {
+        tester.view.physicalSize = viewport;
+        tester.platformDispatcher.textScaleFactorTestValue = textScale;
+        await tester.pump();
+        final artwork = visibleArtwork();
+        final mark = tester.getRect(inWelcome(questionMark));
+        expect(tester.getSize(logo), Size(canvasWidth, canvasWidth / 3));
+        expect(mark.left - artwork.right, inInclusiveRange(3.9, 4.1));
+        expect(
+          (artwork.left + mark.right) / 2,
+          closeTo(viewport.width / 2, .5),
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(opacityOf(tester, inWelcome(questionMark)), 0);
+      expect(visibleArtwork().center.dx, closeTo(720, .5));
+    },
+  );
+
+  testWidgets(
     'muestra el fallo y permite reintentar sin repetir la animación',
     (tester) async {
       tester.view.devicePixelRatio = 1;

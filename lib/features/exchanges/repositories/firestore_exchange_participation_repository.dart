@@ -1,4 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+import '../../../core/services/workspace_callable.dart';
 
 import '../../dependents/repositories/dependents_repository.dart';
 import '../../groups/repositories/workspace_repository.dart';
@@ -11,9 +15,16 @@ typedef _Candidate = ({ExchangeParticipant person, Timestamp sourceAt});
 
 class FirestoreExchangeParticipationRepository
     implements ExchangeParticipationRepository {
-  const FirestoreExchangeParticipationRepository(this._db, this._dependents);
+  const FirestoreExchangeParticipationRepository(
+    this._db,
+    this._dependents,
+    this._functions,
+    this._auth,
+  );
 
   final FirebaseFirestore _db;
+  final FirebaseFunctions _functions;
+  final FirebaseAuth _auth;
   final DependentsRepository _dependents;
   static const _server = GetOptions(source: Source.server);
 
@@ -199,35 +210,14 @@ class FirestoreExchangeParticipationRepository
     required Set<String> add,
     required Set<String> remove,
   }) async {
-    final eligible = add.isEmpty
-        ? <String, _Candidate>{}
-        : await _eligible(groupId);
-    if (!add.every(eligible.containsKey)) {
-      throw const WorkspaceFailure(
-        'Cambió la lista de personas disponibles. Revisa la selección.',
-      );
-    }
-    final registrations = _registrations(groupId, exchangeId);
-    // Firestore rules enforce eligibility at commit. Individual writes keep
-    // each authorization below the rules lookup limit when selecting all.
-    for (final id in add) {
-      final candidate = eligible[id]!;
-      final reference = registrations.doc(id);
-      await _db.runTransaction((tx) async {
-        final saved = await tx.get(reference);
-        if (saved.data()?['sourceAt'] == candidate.sourceAt) return;
-        tx.set(reference, {
-          'kind': candidate.person.kind.name,
-          'sourceId': candidate.person.sourceId,
-          'ownerUid': candidate.person.ownerUid,
-          'sourceAt': candidate.sourceAt,
-          'registeredAt': FieldValue.serverTimestamp(),
-        });
-      });
-    }
-    for (final id in remove) {
-      await registrations.doc(id).delete();
-    }
+    if (add.isEmpty && remove.isEmpty) return;
+    await callWorkspace(_functions, _auth, 'manageResources', {
+      'action': 'selection',
+      'groupId': groupId,
+      'exchangeId': exchangeId,
+      'add': add.toList(),
+      'remove': remove.toList(),
+    });
   }
 
   @override

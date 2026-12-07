@@ -224,6 +224,71 @@ La consulta administrativa exige una sesión activa y comprueba membresía y con
 
 Para la revisión local, usa el SDK de Node 22 ya configurado y ejecuta `npm.cmd --prefix functions run build`. Con Auth, Firestore y Functions locales disponibles, abre Tocó con `flutter run -d chrome --dart-define=TOCO_USE_EMULATORS=true`. Si no hay emuladores activos, puedes iniciarlos con `firebase emulators:start --only auth,firestore,functions --project toco-aaae8`. Las pruebas automatizadas usan el lanzador aislado en `test/emulator` y el proyecto `demo-toco-reglas`.
 
+## Fase 3.9.2.1 en local
+
+- **Solicitudes** e **Historial** muestran identidades resueltas por el servidor. El panel obtiene el correo de Authentication y usa el nombre del perfil o el registrado en Authentication. Si la cuenta desaparece, mantiene el registro administrativo y muestra su identificador solo en el apartado técnico.
+- En **Usuarios → Administrar permisos y límites**, cada campo vacío hereda el valor general. Guardar los límites conserva la autorización. Cambiar la autorización tiene su propio botón de guardado y confirmación. Los cambios individuales se registran con sus valores anteriores y nuevos.
+- Los límites personalizados viven en `platformAccess/{uid}.limits`. Los cupos de intercambios activos y participantes se calculan con los valores efectivos del propietario, incluso si actúa un administrador delegado. **Consultar uso por grupo** muestra el total de intercambios activos por grupo y la ocupación de hasta tres intercambios próximos por grupo.
+
+Con tu conjunto manual activo, entra con la cuenta de superadministración que ya registraste. Conserva la solicitud pendiente de Tutor Prueba para revisar el nombre, correo, estado y separación de la primera tarjeta. Para probar los permisos y cupos usa otra cuenta de pruebas y compara su estado antes y después de guardar cada sección.
+
+Para cargar las funciones actualizadas en ese entorno, ejecuta personalmente el siguiente comando desde la raíz.
+
+```powershell
+Set-Location -LiteralPath 'C:\Proyectos\intercambio_navideno'
+npm.cmd --prefix functions run build
+```
+
+Functions Emulator observa los archivos compilados y vuelve a cargar las funciones. Comprueba el mensaje `Loaded functions definitions from source` en su terminal. Auth y Firestore pueden seguir activos con sus datos. En la terminal de Flutter, presiona **R mayúscula** para cargar las pantallas nuevas. Si Flutter está cerrado, inicia solo el cliente.
+
+```powershell
+flutter run -d chrome --web-hostname localhost --web-port 5000 --dart-define=TOCO_USE_EMULATORS=true
+```
+
+El lanzador de regresión con `-Backend` compila en su carpeta temporal y conserva los archivos observados por los emuladores manuales.
+
+## Fase 3.9.2 en local
+
+- `platformAdmins/{uid}` registra el rol global. `platformAccess/{uid}` guarda el modo de creación vigente y el estado de la última solicitud. La ausencia de esos documentos equivale a una cuenta sin rol global y sin permiso de crear grupos.
+- `managePlatform` valida la sesión y el rol vigente para gestionar solicitudes, autorizaciones, límites, estadísticas y auditoría. `platformRequests` y `platformAudit` se consultan mediante páginas del servidor. El acceso a grupos, preferencias y sorteos conserva sus propias comprobaciones.
+- `manageResources` crea grupos y guarda las operaciones que afectan cupos. La creación escribe grupo, propietario e índice de membresía junto con el consumo del permiso de un solo uso. Los cupos de propietario, intercambio y participantes se comprueban en transacciones. Para contar intercambios activos se usa el día civil de Ciudad de México y las fechas de entrega se almacenan como fechas de calendario en UTC.
+- El panel usa agregaciones de Firestore y páginas de 15 cuentas, solicitudes o acciones. La búsqueda usa prefijos de nombre o correo tal como se guardaron. El indicador de usuarios cuenta los perfiles registrados en Tocó. Las solicitudes tienen un minuto entre envíos y 24 horas de espera tras un rechazo. Las modificaciones administrativas tienen un segundo de separación por operador.
+- La campana usa el mismo buzón privado para avisos de creación de grupos. No se agrega mensajería externa. Los límites funcionales complementan las cuotas de Firebase.
+
+### Alta inicial en el entorno manual
+
+Con los emuladores manuales de `toco-aaae8` en ejecución, abre `http://127.0.0.1:4000/auth` y copia el **UID** de `admin@toco.example`. La cuenta debe estar activa, tener el correo verificado y contar con su perfil en Firestore. Desde PowerShell ejecuta el chequeo de solo lectura.
+
+```powershell
+Set-Location -LiteralPath 'C:\Proyectos\intercambio_navideno'
+$env:GCLOUD_PROJECT = 'toco-aaae8'
+$env:FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099'
+$env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080'
+node .\functions\tools\bootstrap-superadmin.cjs toco-aaae8 --check
+```
+
+Si el chequeo termina correctamente, ejecuta el alta en la misma terminal.
+
+```powershell
+$tocoAdminUid = Read-Host 'UID de admin@toco.example en Authentication Emulator'
+node .\functions\tools\bootstrap-superadmin.cjs toco-aaae8 $tocoAdminUid
+```
+
+El script vuelve a verificar el Hub del proyecto, la coincidencia de puertos y la respuesta de Auth y Firestore antes de consultar la cuenta. Si el Hub anuncia Functions para `toco-aaae8`, también comprueba que esté registrado en `127.0.0.1:5001`. El alta solo usa servicios locales. Repetirla para el mismo UID conserva el rol y el historial sin duplicarlos. Si el Hub no está disponible, el comando falla sin abrir una transacción.
+
+### Alta inicial en un proyecto demo
+
+Los proyectos con prefijo `demo-` siguen admitidos. Ejecuta estos comandos desde la raíz con los emuladores demo activos en sus puertos independientes y usa el UID de una cuenta verificada con perfil registrado en ese entorno.
+
+```powershell
+$env:GCLOUD_PROJECT = 'demo-toco-reglas'
+$env:FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:19099'
+$env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:18080'
+node .\functions\tools\bootstrap-superadmin.cjs demo-toco-reglas UID_DE_LA_CUENTA_DE_PRUEBA
+```
+
+Las reglas, los índices, el backend y el cliente están preparados para probarse juntos en local. La configuración del primer rol en producción, la habilitación de funciones y la publicación requieren una fase posterior.
+
 ## Bloque 3.9.1-E.3 en local
 
 - **Mis intercambios** y el detalle usan los mismos accesos compactos. La consulta inicial devuelve solo los perfiles que la cuenta puede representar. Los destinatarios aparecen al abrir el papelito. La lista de participantes muestra una consulta de gustos uniforme para administradores. La edición de los gustos propios se mantiene aparte.

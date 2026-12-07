@@ -181,6 +181,7 @@ class WorkspacePage extends StatelessWidget {
     this.maxWidth = 680,
     this.wrapTitle = false,
     this.actions,
+    this.titleStyle,
     super.key,
   });
 
@@ -189,6 +190,7 @@ class WorkspacePage extends StatelessWidget {
   final double maxWidth;
   final bool wrapTitle;
   final List<Widget>? actions;
+  final TextStyle? titleStyle;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -201,6 +203,7 @@ class WorkspacePage extends StatelessWidget {
           : null,
       title: Text(
         title,
+        style: titleStyle,
         maxLines: wrapTitle ? 2 : null,
         overflow: wrapTitle ? TextOverflow.ellipsis : null,
       ),

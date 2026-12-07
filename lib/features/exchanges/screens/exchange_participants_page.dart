@@ -54,10 +54,12 @@ class _ExchangeParticipantsPageState extends State<ExchangeParticipantsPage>
         add: add,
         remove: remove,
       );
+    } on WorkspaceFailure {
+      rethrow;
     } catch (_) {
       if (mounted) _reload();
       throw const WorkspaceFailure(
-        'No se guardó toda la selección. Revisa los cambios aplicados e inténtalo de nuevo.',
+        'No pudimos confirmar la selección. Revisa la lista antes de repetir el cambio.',
       );
     }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {

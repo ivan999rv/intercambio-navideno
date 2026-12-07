@@ -182,8 +182,8 @@ const groupFields = owner => ({ownerUid: text(owner.uid), name: text('Familia de
 const memberFields = (actor, role) => ({uid: text(actor.uid), displayName: text('Cuenta de prueba'), role: text(role)});
 const indexFields = (id, code) => ({groupId: text(id), ...(code && {inviteCode: text(code)})});
 
-function createGroup(owner, id) {
-  return batch(owner,
+function seedGroup(owner, id, writer = trusted) {
+  return batch(writer,
     setDocument(`groups/${id}`, groupFields(owner), ['createdAt', 'updatedAt']),
     setDocument(memberPath(id, owner), memberFields(owner, 'owner'), ['joinedAt']),
     setDocument(indexPath(id, owner), indexFields(id), ['joinedAt']),
@@ -223,9 +223,9 @@ test('grupos y membresías atómicas con aislamiento y roles por grupo', async (
   const deny = 403;
   await expectStatus(batch(owner, setDocument(`groups/${a}`, groupFields(owner), ['createdAt', 'updatedAt'])), deny);
   await expectStatus(batch(owner, setDocument(indexPath(a, owner), indexFields(a), ['joinedAt'])), deny);
-  await expectStatus(createGroup(unverified, groupKey()), deny);
-  await expectStatus(createGroup(owner, a), 200);
-  await expectStatus(createGroup(outsider, b), 200);
+  await expectStatus(seedGroup(unverified, groupKey(), unverified), deny);
+  await expectStatus(seedGroup(owner, a), 200);
+  await expectStatus(seedGroup(outsider, b), 200);
   await expectStatus(read(owner,`groups/${a}`), 200);
   await expectStatus(read(owner, memberPath(a,owner)), 200);
   await expectStatus(read(owner, `users/${owner.uid}/memberships`), 200);
@@ -284,8 +284,8 @@ test('el código es puntual y solo se consume una vez con una membresía nueva',
   const id = groupKey(), wrongId = groupKey();
   const valid = inviteKey(), revoked = inviteKey(), missing = inviteKey(), next = inviteKey();
   const deny = 403;
-  await expectStatus(createGroup(owner, id), 200);
-  await expectStatus(createGroup(second, wrongId), 200);
+  await expectStatus(seedGroup(owner, id), 200);
+  await expectStatus(seedGroup(second, wrongId), 200);
   await expectStatus(issue(first, id, valid), deny);
   await expectStatus(batch(owner, setDocument(codePath(valid), {
     groupId: text(id), expiresAt: timestamp(new Date(Date.now()+3600000)), status: text('active'),
@@ -353,7 +353,7 @@ test('el código es puntual y solo se consume una vez con una membresía nueva',
 test('una invitación emitida correctamente se rechaza al vencer', async () => {
   const [owner, guest] = await Promise.all([user(true), user(true)]);
   const id = groupKey(), expiring = inviteKey();
-  await expectStatus(createGroup(owner, id), 200);
+  await expectStatus(seedGroup(owner, id), 200);
 
   const deadline = new Date(Date.now() + 20000);
   await expectStatus(issue(owner, id, expiring, deadline), 200);
@@ -373,11 +373,11 @@ test('una invitación emitida correctamente se rechaza al vencer', async () => {
   await expectStatus(redeem(guest, id, fresh), 200);
 });
 
-test('solo administradores crean intercambios y avanzan borrador, abiertas y cerradas', async () => {
+test('la creación y los cambios de etapa de un intercambio pasan por el servidor', async () => {
   const [owner, admin, member] = await Promise.all([user(true), user(true), user(true)]);
   const id = groupKey();
   const deny = 403;
-  await expectStatus(createGroup(owner,id),200);
+  await expectStatus(seedGroup(owner,id),200);
   const create = (actor, target, extra = {}) => setDocument(
     `groups/${id}/exchanges/${target}`,
     {
@@ -385,10 +385,11 @@ test('solo administradores crean intercambios y avanzan borrador, abiertas y cer
       date: timestamp(new Date(Date.now() + 86400000)), status: text('draft'), ...extra,
     }, ['createdAt','updatedAt'],
   );
-  await expectStatus(batch(owner, create(owner, 'sin-monto')), 200);
+  await expectStatus(batch(owner, create(owner, 'sin-monto')), deny);
+  await expectStatus(batch(trusted, create(owner, 'sin-monto')), 200);
   const result = await expectStatus(read(owner, `groups/${id}/exchanges/sin-monto`), 200);
   assert.ok(!('budgetCents' in result.fields));
-  await expectStatus(batch(owner, create(owner, 'monto', {budgetCents: integer(12550)})), 200);
+  await expectStatus(batch(trusted, create(owner, 'monto', {budgetCents: integer(12550)})), 200);
   await expectStatus(batch(owner, create(owner, 'invalido', {budgetCents: integer(-1)})), deny);
   await expectStatus(batch(owner, create(owner, 'saltado', {status: text('open')})), deny);
   await expectStatus(read(member, `groups/${id}/exchanges`), deny);
@@ -399,7 +400,7 @@ test('solo administradores crean intercambios y avanzan borrador, abiertas y cer
   await expectStatus(redeem(member,id,b),200);
   await expectStatus(batch(trusted, rolePatch(id,admin,'admin')),200);
   await expectStatus(batch(member, create(member,'sin-permiso')), deny);
-  await expectStatus(batch(admin, create(admin,'por-admin')), 200);
+  await expectStatus(batch(admin, create(admin,'por-admin')), deny);
   await expectStatus(issue(admin,id,inviteKey()),200);
   const transition = (status, extra = {}) => setDocument(
     `groups/${id}/exchanges/sin-monto`, {status:text(status), ...extra}, ['updatedAt'], true,
@@ -446,6 +447,7 @@ const exchangeFields = creator => ({
 });
 const createExchange = (actor, path, fields) =>
   batch(actor, setDocument(path, fields, ['createdAt','updatedAt']));
+const seedExchange = (path, fields) => createExchange(trusted, path, fields);
 const changeExchange = (actor, path, fields) =>
   batch(actor, setDocument(path, fields, ['updatedAt'], true));
 
@@ -462,12 +464,12 @@ test('las restricciones son administrativas, direccionales, únicas y limitadas 
   ]);
   const group = groupKey();
   const path = exchangePath(group, 'restricciones'), second = exchangePath(group, 'otro');
-  await expectStatus(createGroup(owner, group), 200);
+  await expectStatus(seedGroup(owner, group), 200);
   await joinGroup(owner, admin, group);
   const guardianJoinedAt = await joinGroup(owner, guardian, group);
   await expectStatus(batch(trusted, rolePatch(group, admin, 'admin')), 200);
-  await expectStatus(createExchange(owner, path, exchangeFields(owner)), 200);
-  await expectStatus(createExchange(owner, second, exchangeFields(owner)), 200);
+  await expectStatus(seedExchange(path, exchangeFields(owner)), 200);
+  await expectStatus(seedExchange(second, exchangeFields(owner)), 200);
 
   async function registerLinked(person, joinedAt, alias) {
     const dependent = groupKey();
@@ -479,7 +481,7 @@ test('las restricciones son administrativas, direccionales, únicas y limitadas 
     ), 200);
     const sourceId = link.split('/').at(-1);
     const sourceAt = (await expectStatus(read(admin, link), 200)).fields.linkedAt;
-    await expectStatus(batch(admin, setDocument(registrationPath(path, 'linked', sourceId), {
+    await expectStatus(batch(trusted, setDocument(registrationPath(path, 'linked', sourceId), {
       kind:text('linked'), sourceId:text(sourceId), ownerUid:text(person.uid), sourceAt,
     }, ['registeredAt'])), 200);
     return {id:`linked_${sourceId}`, dependent:dependentPath(person.uid, dependent)};
@@ -532,13 +534,13 @@ test('los clientes no pueden publicar ni leer asignaciones y las restricciones q
   const [owner, guest, outside] = await Promise.all([user(true), user(true), user(true)]);
   const group = groupKey();
   const path = exchangePath(group, 'sorteo'), canceled = exchangePath(group, 'cancelado');
-  await expectStatus(createGroup(owner, group), 200);
+  await expectStatus(seedGroup(owner, group), 200);
   const guestJoined = await joinGroup(owner, guest, group);
   const ownerJoined = (await expectStatus(read(owner, memberPath(group, owner)), 200)).fields.joinedAt;
   for (const exchange of [path, canceled]) {
-    await expectStatus(createExchange(owner, exchange, exchangeFields(owner)), 200);
+    await expectStatus(seedExchange(exchange, exchangeFields(owner)), 200);
     for (const [account, joinedAt] of [[owner, ownerJoined],[guest, guestJoined]]) {
-      await expectStatus(batch(owner, setDocument(registrationPath(exchange, 'account', account.uid), {
+      await expectStatus(batch(trusted, setDocument(registrationPath(exchange, 'account', account.uid), {
         kind:text('account'), sourceId:text(account.uid), ownerUid:text(account.uid), sourceAt:joinedAt,
       }, ['registeredAt'])), 200);
     }
@@ -574,15 +576,15 @@ test('los clientes no pueden publicar ni leer asignaciones y las restricciones q
 test('administración del intercambio valida permisos, presupuesto y cancelación', async () => {
   const [owner, admin, member, outsider] = await Promise.all([user(true), user(true), user(true), user(true)]);
   const group = groupKey(), foreign = groupKey(), path = exchangePath(group, 'intercambio');
-  await expectStatus(createGroup(owner, group), 200);
-  await expectStatus(createGroup(outsider, foreign), 200);
+  await expectStatus(seedGroup(owner, group), 200);
+  await expectStatus(seedGroup(outsider, foreign), 200);
   await joinGroup(owner, admin, group);
   await joinGroup(owner, member, group);
   await expectStatus(batch(trusted, rolePatch(group, admin, 'admin')), 200);
   await expectStatus(createExchange(null, path, exchangeFields(owner)), 403);
   await expectStatus(createExchange(member, path, exchangeFields(member)), 403);
   await expectStatus(createExchange(admin, exchangePath(foreign, 'ajeno'), exchangeFields(admin)), 403);
-  await expectStatus(createExchange(admin, path, exchangeFields(admin)), 200);
+  await expectStatus(seedExchange(path, exchangeFields(admin)), 200);
   await expectStatus(read(null, path), 403);
   await expectStatus(read(outsider, path), 403);
   const created = await expectStatus(read(member, path), 200);
@@ -596,8 +598,8 @@ test('administración del intercambio valida permisos, presupuesto y cancelació
   await expectStatus(changeExchange(admin, path, {extra:text('dato')}), 403);
   await expectStatus(changeExchange(admin, path, {
     name: text('Nuevo nombre'), description: text('Regalos'), budgetCents: integer(28500),
-    date: timestamp(new Date('2027-12-25T00:00:00.000Z')),
   }), 200);
+  await expectStatus(changeExchange(admin, path, {date:timestamp(new Date('2027-12-25T00:00:00.000Z'))}), 403);
   await expectStatus(changeExchange(admin, path, {status:text('open')}), 403);
   await expectStatus(changeExchange(admin, path, {status:text('closed')}), 403);
   await expectStatus(changeExchange(trusted, path, {status:text('closed')}), 200);
@@ -623,14 +625,14 @@ test('la selección usa identidades vigentes y las preferencias son privadas por
   ]);
   const group = groupKey(), otherGroup = groupKey(), child = groupKey();
   const path = exchangePath(group, 'seleccion'), second = exchangePath(group, 'otro');
-  await expectStatus(createGroup(owner, group), 200);
-  await expectStatus(createGroup(external, otherGroup), 200);
+  await expectStatus(seedGroup(owner, group), 200);
+  await expectStatus(seedGroup(external, otherGroup), 200);
   const joined = await joinGroup(owner, guardian, group);
   const peerJoined = await joinGroup(owner, peer, group);
   const ownJoined = (await expectStatus(read(owner, memberPath(group, owner)), 200)).fields.joinedAt;
   const externalJoined = (await expectStatus(read(external, memberPath(otherGroup, external)), 200)).fields.joinedAt;
-  await expectStatus(createExchange(owner, path, exchangeFields(owner)), 200);
-  await expectStatus(createExchange(owner, second, exchangeFields(owner)), 200);
+  await expectStatus(seedExchange(path, exchangeFields(owner)), 200);
+  await expectStatus(seedExchange(second, exchangeFields(owner)), 200);
   const profile = dependentPath(guardian.uid, child);
   await expectStatus(createDependent(guardian, guardian, child, 'Persona vinculada', {age:integer(63)}), 200);
   const link = linkedPath(group, guardian.uid, child);
@@ -659,10 +661,10 @@ test('la selección usa identidades vigentes y las preferencias son privadas por
   await expectStatus(enrollLinked(owner, linkedEntry, owner), 403);
   await expectStatus(enrollLinked(owner, linkedEntry, guardian, {age:integer(63)}), 403);
   await expectStatus(enrollAccount(owner, `${path}/participants/copia`, owner, ownJoined), 403);
-  await expectStatus(enrollAccount(owner, ownEntry, owner, ownJoined), 200);
-  await expectStatus(enrollAccount(owner, guardianEntry, guardian, joined), 200);
-  await expectStatus(enrollAccount(owner, peerEntry, peer, peerJoined), 200);
-  await expectStatus(enrollLinked(owner, linkedEntry), 200);
+  await expectStatus(enrollAccount(trusted, ownEntry, owner, ownJoined), 200);
+  await expectStatus(enrollAccount(trusted, guardianEntry, guardian, joined), 200);
+  await expectStatus(enrollAccount(trusted, peerEntry, peer, peerJoined), 200);
+  await expectStatus(enrollLinked(trusted, linkedEntry), 200);
   await expectStatus(enrollLinked(owner, linkedEntry), 403);
   await expectStatus(read(external, `${path}/participants`), 403);
   await expectStatus(read(unverified, `${path}/participants`), 403);
@@ -693,9 +695,9 @@ test('la selección usa identidades vigentes y las preferencias son privadas por
   await expectStatus(read(external, privateDoc), 403);
   await expectStatus(writePreferences(owner, privateDoc, registeredAt), 403);
   await expectStatus(batch(guardian, deleteDocument(guardianEntry)), 403);
-  await expectStatus(batch(owner, deleteDocument(guardianEntry)), 200);
+  await expectStatus(batch(trusted, deleteDocument(guardianEntry)), 200);
   await expectStatus(read(guardian, preferencesPath(guardianEntry)), 403);
-  await expectStatus(enrollAccount(owner, guardianEntry, guardian, joined), 200);
+  await expectStatus(enrollAccount(trusted, guardianEntry, guardian, joined), 200);
   await expectStatus(writePreferences(guardian, preferencesPath(guardianEntry), selfAt), 403);
 
   await expectStatus(batch(guardian, deleteDocument(memberPath(group, guardian)),
@@ -704,14 +706,14 @@ test('la selección usa identidades vigentes y las preferencias son privadas por
   await expectStatus(read(guardian, privateDoc), 403);
   const rejoined = await joinGroup(owner, guardian, group);
   await expectStatus(read(guardian, privateDoc), 403);
-  await expectStatus(enrollAccount(owner, guardianEntry, guardian, rejoined), 200);
+  await expectStatus(enrollAccount(trusted, guardianEntry, guardian, rejoined), 200);
   await expectStatus(enrollLinked(owner, registrationPath(second, 'linked', linkedId)), 403);
   await expectStatus(batch(trusted,
     setDocument(link, {guardianUid:text(guardian.uid), dependentId:text(child), membershipJoinedAt:rejoined}, ['linkedAt']),
     setDocument(publishedPath(link), {displayName:text('Persona vinculada')}, ['linkedAt']),
   ), 200);
   const newLinkAt = (await expectStatus(read(owner, link), 200)).fields.linkedAt;
-  await expectStatus(enroll(owner, linkedEntry, 'linked', linkedId, guardian, newLinkAt), 200);
+  await expectStatus(enroll(trusted, linkedEntry, 'linked', linkedId, guardian, newLinkAt), 200);
   await expectStatus(editDependent(guardian, profile, {active:{booleanValue:false}}), 200);
   await expectStatus(enroll(owner, registrationPath(second, 'linked', linkedId), 'linked', linkedId, guardian, newLinkAt), 403);
   await expectStatus(read(guardian, privateDoc), 403);
@@ -764,7 +766,7 @@ test('los regalos de perfil solo se administran por su titular, con campos y con
   const set = (actor, target, values = {}, shared = []) => write(
     actor, target, {values:{mapValue:{fields:values}}, shared:array(shared)}, ['updatedAt'],
   );
-  await expectStatus(createGroup(admin, group), 200);
+  await expectStatus(seedGroup(admin, group), 200);
   await joinGroup(admin, guardian, group);
   await expectStatus(read(guardian, own), 404);
   await expectStatus(set(guardian, managed), 403);
@@ -818,10 +820,10 @@ test('los vínculos son únicos, ocultan la edad y requieren un perfil y membres
   const publishName = (actor, target, displayName, linkedAt) =>
     batch(actor, setDocument(publishedPath(target), {displayName: text(displayName), linkedAt}));
 
-  await expectStatus(createGroup(owner, first), 200);
-  await expectStatus(createGroup(guardian, second), 200);
-  await expectStatus(createGroup(guardian, third), 200);
-  await expectStatus(createGroup(outsider, foreign), 200);
+  await expectStatus(seedGroup(owner, first), 200);
+  await expectStatus(seedGroup(guardian, second), 200);
+  await expectStatus(seedGroup(guardian, third), 200);
+  await expectStatus(seedGroup(outsider, foreign), 200);
   const oldEpoch = await inviteGuardian();
   const adminCode = inviteKey();
   await expectStatus(issue(owner, first, adminCode), 200);
@@ -907,7 +909,7 @@ test('las solicitudes y novedades dependen de membresía, rol y destinatario, co
   const receipt = `users/${guardian.uid}/notificationReads/${eventId}`;
   const slot = `${base}/joinRequestSlots/${groupKey()}`;
   const fields = {guardianUid:text(guardian.uid), status:text('pending')};
-  await expectStatus(createGroup(owner, group), 200);
+  await expectStatus(seedGroup(owner, group), 200);
   await joinGroup(owner, guardian, group);
   await joinGroup(owner, other, group);
   await expectStatus(batch({token:'owner'}, setDocument(target, fields), setDocument(groupEvent, {}),
@@ -961,7 +963,7 @@ test('permisos del sorteo e historial se escriben exclusivamente desde el servic
   const base = `groups/${group}`;
   const grant = `${base}/drawGrants/${admin.uid}`;
   const event = `${base}/groupAccessEvents/${groupKey()}`;
-  await expectStatus(createGroup(owner, group), 200);
+  await expectStatus(seedGroup(owner, group), 200);
   const adminSince = await joinGroup(owner, admin, group);
   await joinGroup(owner, member, group);
   await expectStatus(batch(trusted, rolePatch(group, admin, 'admin'),
@@ -1030,4 +1032,40 @@ test('editar los datos y gustos de una persona a cargo conserva la privacidad y 
   assert.deepEqual(stored.shared.arrayValue.values, [text('wishlist')]);
   await expectStatus(read(outsider, path), 403);
   await expectStatus(read(outsider, preferences), 403);
+});
+
+test('los documentos globales son privados y cada creación usa exclusivamente el servidor', async () => {
+  const [global, owner, outsider] = await Promise.all([user(true), user(true), user(true)]);
+  const id = groupKey();
+  const exchange = exchangePath(id, 'resguardado');
+  const role = `platformAdmins/${global.uid}`;
+  const access = `platformAccess/${owner.uid}`;
+  await expectStatus(batch(trusted,
+    setDocument(role, {active:{booleanValue:true}}),
+    setDocument(access, {mode:text('permanent')}),
+    setDocument('platformAudit/demo', {action:text('grant')}),
+  ), 200);
+  await expectStatus(read(global, role), 200);
+  await expectStatus(read(owner, access), 200);
+  await expectStatus(read(outsider, access), 403);
+  await expectStatus(read(owner, role), 403);
+  for (const actor of [global, owner, outsider]) {
+    await expectStatus(read(actor, 'platformAudit/demo'), 403);
+    await expectStatus(batch(actor, setDocument('platformAudit/demo', {action:text('alterado')})), 403);
+    await expectStatus(batch(actor, setDocument(`platformAdmins/${actor.uid}`, {active:{booleanValue:true}})), 403);
+    await expectStatus(batch(actor, setDocument(access, {
+      limits:{mapValue:{fields:{groups:integer(99)}}},
+    }, [], true)), 403);
+  }
+  await expectStatus(seedGroup(owner, groupKey(), owner), 403);
+  await expectStatus(seedGroup(global, groupKey(), global), 403);
+  await expectStatus(seedGroup(owner, id), 200);
+  await expectStatus(createExchange(owner, exchange, exchangeFields(owner)), 403);
+  await expectStatus(seedExchange(exchange, exchangeFields(owner)), 200);
+  const member = await expectStatus(read(owner, memberPath(id, owner)), 200);
+  await expectStatus(batch(owner, setDocument(registrationPath(exchange, 'account', owner.uid), {
+    kind:text('account'), sourceId:text(owner.uid), ownerUid:text(owner.uid), sourceAt:member.fields.joinedAt,
+  }, ['registeredAt'])), 403);
+  await expectStatus(read(global, exchange), 403);
+  await expectStatus(read(global, `${exchange}/assignments`), 403);
 });

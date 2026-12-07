@@ -14,10 +14,11 @@ import '../../features/groups/repositories/workspace_repository.dart';
 import '../../features/invitations/models/group_invitation.dart';
 import '../../features/inclusion/inclusion_repository.dart';
 import '../../features/profiles/personal_profiles_repository.dart';
+import '../../features/platform/platform_repository.dart';
 import 'workspace_callable.dart';
 
 class FirestoreWorkspaceRepository
-    implements WorkspaceRepository, LiveWorkspaceRepository {
+    implements WorkspaceRepository, LiveWorkspaceRepository, PlatformWorkspace {
   const FirestoreWorkspaceRepository(
     this._db,
     this._functions,
@@ -47,7 +48,16 @@ class FirestoreWorkspaceRepository
 
   @override
   FirestoreExchangeParticipationRepository get participation =>
-      FirestoreExchangeParticipationRepository(_db, dependents);
+      FirestoreExchangeParticipationRepository(
+        _db,
+        dependents,
+        _functions,
+        _auth,
+      );
+
+  @override
+  PlatformRepository get platform =>
+      FirebasePlatformRepository(_db, _functions, _auth);
 
   CollectionReference<Map<String, dynamic>> get _groups =>
       _db.collection('groups');
@@ -214,33 +224,8 @@ class FirestoreWorkspaceRepository
       }).distinct();
 
   @override
-  Future<String> createGroup(
-    AuthUser user,
-    String name,
-    String description,
-  ) async {
-    final group = _groups.doc();
-    final batch = _db.batch();
-    batch.set(group, {
-      'ownerUid': user.uid,
-      'name': name.trim(),
-      'description': description.trim(),
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    batch.set(group.collection('members').doc(user.uid), {
-      'uid': user.uid,
-      'displayName': _displayName(user),
-      'role': GroupRole.owner.name,
-      'joinedAt': FieldValue.serverTimestamp(),
-    });
-    batch.set(_memberships(user.uid).doc(group.id), {
-      'groupId': group.id,
-      'joinedAt': FieldValue.serverTimestamp(),
-    });
-    await batch.commit();
-    return group.id;
-  }
+  Future<String> createGroup(AuthUser user, String name, String description) =>
+      platform.createGroup(_groups.doc().id, name, description);
 
   @override
   Future<void> editGroup(String groupId, String name, String description) =>
@@ -442,18 +427,15 @@ class FirestoreWorkspaceRepository
     String description,
     DateTime date,
     int? budgetCents,
-  ) async {
-    await _exchanges(groupId).add({
-      'creatorUid': creatorUid,
-      'name': name.trim(),
-      'description': description.trim(),
-      'date': Timestamp.fromDate(GiftExchange.calendarDay(date)),
-      'status': ExchangeStatus.draft.name,
-      'budgetCents': ?budgetCents,
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-  }
+  ) => _saveExchange(
+    'createExchange',
+    groupId,
+    _exchanges(groupId).doc().id,
+    name,
+    description,
+    date,
+    budgetCents,
+  );
 
   @override
   Future<void> editExchange(
@@ -463,12 +445,35 @@ class FirestoreWorkspaceRepository
     String description,
     DateTime date,
     int? budgetCents,
-  ) => _changeOpenExchange(groupId, exchangeId, {
-    'name': name.trim(),
-    'description': description.trim(),
-    'date': Timestamp.fromDate(GiftExchange.calendarDay(date)),
-    'budgetCents': budgetCents ?? FieldValue.delete(),
-  });
+  ) => _saveExchange(
+    'editExchange',
+    groupId,
+    exchangeId,
+    name,
+    description,
+    date,
+    budgetCents,
+  );
+
+  Future<void> _saveExchange(
+    String action,
+    String groupId,
+    String exchangeId,
+    String name,
+    String description,
+    DateTime date,
+    int? budgetCents,
+  ) async {
+    await callWorkspace(_functions, _auth, 'manageResources', {
+      'action': action,
+      'groupId': groupId,
+      'exchangeId': exchangeId,
+      'name': name,
+      'description': description,
+      'date': GiftExchange.calendarDay(date).millisecondsSinceEpoch,
+      'budgetCents': ?budgetCents,
+    });
+  }
 
   @override
   Future<void> cancelExchange(String groupId, String exchangeId) =>

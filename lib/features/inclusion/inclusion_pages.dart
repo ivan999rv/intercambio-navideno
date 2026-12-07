@@ -388,6 +388,11 @@ class _NotificationsPageState extends State<NotificationsPage>
     NotificationType.rejected => Icons.do_not_disturb_alt_outlined,
     NotificationType.canceled => Icons.cancel_outlined,
     NotificationType.drawAvailable => Icons.card_giftcard_outlined,
+    NotificationType.creationRequested => Icons.admin_panel_settings_outlined,
+    NotificationType.creationApproved ||
+    NotificationType.creationGranted => Icons.check_circle_outline,
+    NotificationType.creationRejected ||
+    NotificationType.creationRevoked => Icons.do_not_disturb_alt_outlined,
   };
 
   Future<void> _mark(Iterable<String> ids) =>
@@ -407,9 +412,9 @@ class _NotificationsPageState extends State<NotificationsPage>
           if (snapshot.hasError)
             WorkspaceNotice(
               message: workspaceMessage(snapshot.error!),
-              onRetry: () => setState(
-                () => _inbox = widget.repository.watchInbox(widget.uid),
-              ),
+              onRetry: () => setState(() {
+                _inbox = widget.repository.watchInbox(widget.uid);
+              }),
             )
           else if (inbox == null)
             const WorkspaceNotice(busy: true)
@@ -494,7 +499,8 @@ class _NotificationsPageState extends State<NotificationsPage>
         const SizedBox(height: TocoSpace.md),
         if ((event.exchangeName ?? event.dependentName) case final title?)
           Text(title, style: Theme.of(context).textTheme.titleSmall),
-        TocoMetaLine(Icons.groups_outlined, event.groupName),
+        if (!event.type.platformNotice)
+          TocoMetaLine(Icons.groups_outlined, event.groupName),
         if (event.administrative && event.requesterName != null)
           TocoMetaLine(Icons.person_outline, event.requesterName!),
         if (event.reason case final reason?)
@@ -503,30 +509,37 @@ class _NotificationsPageState extends State<NotificationsPage>
           Icons.schedule_outlined,
           inclusionDate(context, event.createdAt),
         ),
-        const SizedBox(height: TocoSpace.sm),
-        const Divider(height: 1),
-        const SizedBox(height: TocoSpace.sm),
-        TocoActionGrid(
-          children: [
-            TocoActionButton(
-              icon: Icons.open_in_new,
-              label: event.type == NotificationType.drawAvailable
-                  ? 'Ver intercambio'
-                  : 'Ver solicitud',
-              onPressed: busy
-                  ? null
-                  : () async {
-                      if (!read) await _mark([event.id]);
-                      if (mounted) widget.onRequest(event);
-                    },
-            ),
-            TocoActionButton(
-              icon: Icons.groups_outlined,
-              label: 'Ir al grupo',
-              onPressed: () => widget.onGroup(event.groupId),
-            ),
-          ],
-        ),
+        if (!event.type.platformNotice ||
+            event.type == NotificationType.creationRequested) ...[
+          const SizedBox(height: TocoSpace.sm),
+          const Divider(height: 1),
+          const SizedBox(height: TocoSpace.sm),
+          TocoActionGrid(
+            children: [
+              TocoActionButton(
+                icon: Icons.open_in_new,
+                label: switch (event.type) {
+                  NotificationType.drawAvailable => 'Ver intercambio',
+                  NotificationType.creationRequested =>
+                    'Abrir Superadministración',
+                  _ => 'Ver solicitud',
+                },
+                onPressed: busy
+                    ? null
+                    : () async {
+                        if (!read) await _mark([event.id]);
+                        if (mounted) widget.onRequest(event);
+                      },
+              ),
+              if (!event.type.platformNotice)
+                TocoActionButton(
+                  icon: Icons.groups_outlined,
+                  label: 'Ir al grupo',
+                  onPressed: () => widget.onGroup(event.groupId),
+                ),
+            ],
+          ),
+        ],
       ],
     ),
   );

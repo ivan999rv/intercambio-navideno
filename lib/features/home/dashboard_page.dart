@@ -20,7 +20,11 @@ import '../groups/repositories/workspace_repository.dart';
 import '../groups/screens/group_details_page.dart';
 import '../groups/screens/group_form_page.dart';
 import '../inclusion/inclusion_pages.dart';
+import '../inclusion/inclusion_repository.dart';
 import '../invitations/screens/join_group_page.dart';
+import '../platform/group_creation_page.dart';
+import '../platform/platform_repository.dart';
+import '../platform/superadmin_page.dart';
 import 'profile_page.dart';
 import 'widgets/dashboard_widgets.dart';
 import 'widgets/home_hero.dart';
@@ -38,6 +42,11 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage> {
+  PlatformRepository? get _platform => switch (widget.repository) {
+    final PlatformWorkspace repository => repository.platform,
+    _ => null,
+  };
+
   static const _labels = ['Inicio', 'Intercambios', 'Perfil'];
   static const _icons = [
     Icons.home_outlined,
@@ -218,7 +227,19 @@ class _DashboardPageState extends State<DashboardPage> {
           repository: inclusion,
           uid: uid,
           onRequest: (event) {
-            if (event.exchangeId case final exchangeId?) {
+            if (event.type == NotificationType.creationRequested) {
+              if (_platform case final platform?) {
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => SuperadminPage(
+                      repository: platform,
+                      uid: uid,
+                      openRequests: true,
+                    ),
+                  ),
+                );
+              }
+            } else if (event.exchangeId case final exchangeId?) {
               _openExchangeDetails(event.groupId, exchangeId);
             } else if (event.requestId case final requestId?) {
               _openRequests(event.groupId, requestId: requestId);
@@ -262,12 +283,19 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _create() async {
+    final platform = _platform;
     final id = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => GroupFormPage(
-          repository: widget.repository!,
-          user: widget.controller.user!,
-        ),
+        builder: (_) => platform == null
+            ? GroupFormPage(
+                repository: widget.repository!,
+                user: widget.controller.user!,
+              )
+            : GroupCreationPage(
+                platform: platform,
+                workspace: widget.repository!,
+                user: widget.controller.user!,
+              ),
       ),
     );
     if (id != null && mounted) await _openGroup(id);
@@ -646,6 +674,7 @@ class _DashboardPageState extends State<DashboardPage> {
         builder: (context, child) => ProfilePage(
           controller: widget.controller,
           repository: widget.repository?.personalProfiles,
+          platform: _platform,
         ),
       );
     }

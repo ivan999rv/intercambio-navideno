@@ -36,6 +36,7 @@ import 'package:intercambio_navideno/shared/widgets/workspace_widgets.dart';
 import 'package:intercambio_navideno/features/profiles/personal_profiles_repository.dart';
 import 'package:intercambio_navideno/features/profiles/personal_details.dart';
 import 'package:intercambio_navideno/features/profiles/profile_section_page.dart';
+import 'package:intercambio_navideno/features/platform/platform_repository.dart';
 import 'package:intercambio_navideno/features/exchanges/widgets/secret_paper_access.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -271,6 +272,58 @@ class _Workspace implements WorkspaceRepository {
   Future<void> cancelExchange(String groupId, String exchangeId) async {
     _setStatus(await getExchange(groupId, exchangeId), ExchangeStatus.canceled);
   }
+}
+
+class _PlatformWorkspace extends _Workspace implements PlatformWorkspace {
+  @override
+  final _TestPlatform platform = _TestPlatform();
+}
+
+class _TestPlatform implements PlatformRepository {
+  bool administrator = false;
+  CreationAccess access = const CreationAccess();
+  final roles = StreamController<bool>.broadcast();
+  final permissions = StreamController<CreationAccess>.broadcast();
+  final actions = <String>[];
+
+  @override
+  Stream<bool> watchAdmin(String uid) => Stream.multi((sink) {
+    sink.add(administrator);
+    final sub = roles.stream.listen(sink.add);
+    sink.onCancel = sub.cancel;
+  });
+
+  @override
+  Stream<CreationAccess> watchAccess(String uid) => Stream.multi((sink) {
+    sink.add(access);
+    final sub = permissions.stream.listen(sink.add);
+    sink.onCancel = sub.cancel;
+  });
+
+  @override
+  Future<Map> action(String action, [Map<String, Object>? options]) async {
+    actions.add(action);
+    if (action == 'request') {
+      permissions.add(const CreationAccess(status: 'pending'));
+    }
+    if (action == 'cancel') {
+      permissions.add(const CreationAccess(status: 'canceled'));
+    }
+    return {
+      'users': 4,
+      'groups': 1,
+      'exchanges': 2,
+      'creators': 1,
+      'pending': 1,
+    };
+  }
+
+  @override
+  Future<String> createGroup(
+    String id,
+    String name,
+    String description,
+  ) async => id;
 }
 
 class _LiveWorkspace extends _Workspace implements LiveWorkspaceRepository {
@@ -2908,4 +2961,62 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'solicita permiso y el formulario se habilita al aprobar en la misma sesión',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 680);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final workspace = _PlatformWorkspace();
+      await _start(tester, workspace);
+      await _tap(tester, find.text('Crear grupo'));
+      await _show(tester, find.text('Sin solicitud'));
+      expect(find.text('Nombre del grupo'), findsNothing);
+      final reason = find.widgetWithText(
+        TextFormField,
+        'Motivo de la solicitud',
+      );
+      await _show(tester, reason);
+      await tester.enterText(reason, 'Una reunión familiar.');
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('Solicitar autorización'));
+      expect(workspace.platform.actions, ['request']);
+      await _tap(tester, find.text('Cancelar solicitud'));
+      expect(find.text('Cancelada'), findsOneWidget);
+      workspace.platform.permissions.add(
+        const CreationAccess(mode: 'once', status: 'approved'),
+      );
+      await tester.pumpAndSettle();
+      await _show(tester, find.text('Nombre del grupo'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Superadministración desaparece al perder el rol vigente', (
+    tester,
+  ) async {
+    final workspace = _PlatformWorkspace();
+    await _start(tester, workspace);
+    await _tap(tester, find.text('Perfil'));
+    expect(find.text('Superadministración'), findsNothing);
+    workspace.platform.administrator = true;
+    workspace.platform.roles.add(true);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Superadministración'));
+    expect(find.textContaining('Usuarios registrados'), findsOneWidget);
+    workspace.platform.administrator = false;
+    workspace.platform.roles.add(false);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Usuarios registrados'), findsNothing);
+    expect(
+      find.text('Tu cuenta no tiene acceso a Superadministración.'),
+      findsOneWidget,
+    );
+    await _tap(tester, find.byType(BackButton));
+    expect(find.text('Superadministración'), findsNothing);
+  });
 }

@@ -6,16 +6,24 @@ import '../auth/controllers/auth_controller.dart';
 import '../auth/widgets/auth_link.dart';
 import '../auth/widgets/auth_notices.dart';
 import '../dependents/models/dependent_profile.dart';
+import '../platform/platform_repository.dart';
+import '../platform/superadmin_page.dart';
 import '../profiles/personal_details.dart';
 import '../profiles/personal_profiles_repository.dart';
 import '../profiles/profile_avatar_badge.dart';
 import '../profiles/profile_sections.dart';
 
 class ProfilePage extends StatelessWidget {
-  const ProfilePage({required this.controller, this.repository, super.key});
+  const ProfilePage({
+    required this.controller,
+    this.repository,
+    this.platform,
+    super.key,
+  });
 
   final AuthController controller;
   final PersonalProfilesRepository? repository;
+  final PlatformRepository? platform;
 
   Future<void> _rename(BuildContext context, String name) async {
     final changed = await showDialog<String>(
@@ -82,6 +90,24 @@ class ProfilePage extends StatelessWidget {
             header: header,
           ),
         AuthNotices(message: controller.message, busy: controller.busy),
+        if (platform case final store?)
+          StreamBuilder<bool>(
+            stream: store.watchAdmin(user.uid),
+            builder: (context, snapshot) => snapshot.data == true
+                ? WorkspaceCard(
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.admin_panel_settings_outlined),
+                      label: const Text('Superadministración'),
+                      onPressed: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              SuperadminPage(repository: store, uid: user.uid),
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
         if (controller.profileMessage case final message?) ...[
           AuthNotices(message: message, busy: controller.savingProfile),
           AuthLink(

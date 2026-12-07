@@ -682,3 +682,256 @@ test('una eliminación interrumpida bloquea los papelitos y un administrador vig
   const completed = await expectStatus(read(tombstone), 200);
   assert.deepEqual(Object.keys(completed.fields), ['completedAt']);
 });
+
+// The platform cases use the same isolated Auth, Firestore and Functions guards above.
+const platform = (actor, action, values = {}) => request(functions + '/managePlatform', {
+  method:'POST', actor, data:{data:{action, ...values}},
+});
+const resource = (actor, action, values) => request(functions + '/manageResources', {
+  method:'POST', actor, data:{data:{action, ...values}},
+});
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const accountProfile = (actor, name) => docWrite(`users/${actor.uid}`, {
+  uid:actor.uid, displayName:name, email:`${actor.uid}@example.test`, createdAt:stamp, updatedAt:stamp,
+});
+const groupInput = (id = key()) => ({id, name:'Familia de prueba', description:''});
+const currentState = actor => expectStatus(read(`platformAccess/${actor.uid}`, actor), 200);
+const newExchange = (groupId, exchangeId = key()) => ({
+  groupId, exchangeId, name:'Entrega', description:'', date:date.getTime(), budgetCents:25000,
+});
+async function adminFixture(name = 'Operadora') {
+  const admin = await account();
+  await expectStatus(commit([accountProfile(admin, name), docWrite(`platformAdmins/${admin.uid}`, {active:true})]), 200);
+  return admin;
+}
+
+test('la primera cuenta se configura de forma idempotente solo desde el entorno administrativo', async () => {
+  const {execFile} = await import('node:child_process');
+  const {promisify} = await import('node:util');
+  const {fileURLToPath} = await import('node:url');
+  const bootstrap = fileURLToPath(new URL('../../functions/tools/bootstrap-superadmin.cjs', import.meta.url));
+  const [first, second] = await Promise.all([account(), account()]);
+  await expectStatus(commit([accountProfile(first,'Primera'), accountProfile(second,'Segunda')]), 200);
+  const configure = actor => promisify(execFile)(process.execPath, [bootstrap,project,actor.uid], {encoding:'utf8'});
+  assert.match((await configure(first)).stdout, /configurada/);
+  assert.match((await configure(first)).stdout, /ya está/);
+  await assert.rejects(configure(second));
+  await expectStatus(platform(first,'overview'), 200);
+  await expectStatus(platform(second,'overview'), 403);
+});
+
+test('solicitudes concurrentes, aprobación, permiso de un solo uso y notificaciones', async () => {
+  const [operator, user, other] = await Promise.all([adminFixture(), account(), account()]);
+  await expectStatus(commit([accountProfile(user,'Sol'), accountProfile(other,'Otra')]), 200);
+  await expectStatus(resource(user, 'createGroup', groupInput()), 403);
+  const responses = await Promise.all([
+    platform(user,'request',{reason:'Organizar un intercambio familiar'}),
+    platform(user,'request',{reason:'Otra solicitud concurrente'}),
+  ]);
+  assert.deepEqual(responses.map(result => result.status).sort(), [200,409]);
+  const pending = await currentState(user);
+  const id = pending.fields.pendingId.stringValue;
+  const inbox = await expectStatus(read(`users/${operator.uid}/notifications`,operator),200);
+  assert.ok(inbox.documents.some(d => d.fields.type.stringValue === 'creationRequested'));
+  await expectStatus(platform(user,'approve',{requestId:id, mode:'once'}),403);
+  await expectStatus(platform(operator,'approve',{requestId:id, mode:'once'}),200);
+  const existing = key();
+  await expectStatus(commit([docWrite(`groups/${existing}`, {ownerUid:other.uid, name:'Existente'})]),200);
+  await expectStatus(resource(user,'createGroup',groupInput(existing)),409);
+  assert.equal((await currentState(user)).fields.mode.stringValue,'once');
+  const ids = [key(),key()];
+  const creations = await Promise.all(ids.map(value => resource(user,'createGroup',groupInput(value))));
+  assert.deepEqual(creations.map(result => result.status).sort(),[200,403]);
+  const winner = creations.find(result => result.status === 200).body.result.id;
+  await expectStatus(resource(user,'createGroup',groupInput(winner)),200);
+  await expectStatus(read(`groups/${winner}/members/${user.uid}`,user),200);
+  await expectStatus(read(`users/${user.uid}/memberships/${winner}`,user),200);
+  assert.equal((await currentState(user)).fields.mode.stringValue,'none');
+  assert.ok((await expectStatus(read(`users/${user.uid}/notifications`,user),200)).documents
+    .some(d => d.fields.type.stringValue === 'creationApproved'));
+  await expectStatus(commit([{delete:`${database}/documents/groups/${winner}`}]),200);
+  await expectStatus(resource(user,'createGroup',groupInput()),403);
+});
+
+test('rechazar aplica 24 horas, cancelar cierra el historial y el panel protege cuentas y acciones', async () => {
+  const [operator, person, another] = await Promise.all([adminFixture('Remota'),account(),account()]);
+  await expectStatus(commit([accountProfile(person,'Elena'),accountProfile(another,'Julián')]),200);
+  await expectStatus(platform(person,'request',{reason:'Una familia'}),200);
+  const id = (await currentState(person)).fields.pendingId.stringValue;
+  await expectStatus(platform(operator,'reject',{requestId:id,reason:'Justificación revisada'}),200);
+  await expectStatus(platform(person,'request',{reason:'Nuevo intento'}),400);
+  await expectStatus(platform(another,'request',{reason:'Cancelar este borrador'}),200);
+  await expectStatus(platform(another,'cancel'),200);
+  assert.equal((await currentState(another)).fields.requestStatus.stringValue,'canceled');
+  const after = await expectStatus(read(`users/${person.uid}/notifications`,person),200);
+  assert.equal(after.documents[0].fields.reason.stringValue,'Justificación revisada');
+  const users = (await expectStatus(platform(operator,'users',{search:'Elen',field:'name'}),200)).result.items;
+  assert.ok(users.some(row => row.uid === person.uid && row.requestStatus === 'rejected'));
+  const tickets = (await expectStatus(platform(operator,'requests',{uid:person.uid}),200)).result.items;
+  assert.equal(tickets[0].status,'rejected');
+  assert.ok((await expectStatus(platform(operator,'history'),200)).result.items.some(row => row.action === 'reject' && row.actorUid === operator.uid));
+  await expectStatus(platform(person,'history'),403);
+  await expectStatus(platform(person,'users'),403);
+  await expectStatus(read('platformAudit',operator),403);
+  await expectStatus(commit([docWrite(`platformAdmins/${operator.uid}`,{active:false})]),200);
+  await expectStatus(platform(operator,'overview'),403);
+});
+
+test('el permiso permanente respeta grupos existentes y su revocación se aplica en la misma sesión', async () => {
+  const [operator, user] = await Promise.all([adminFixture(),account()]);
+  const seeds = [key(),key()];
+  await expectStatus(commit([accountProfile(user,'Luz'), ...seeds.flatMap(id => [
+    docWrite(`groups/${id}`,{ownerUid:user.uid,name:'Anterior',description:'',createdAt:stamp,updatedAt:stamp}),
+    docWrite(`groups/${id}/members/${user.uid}`,{uid:user.uid,role:'owner',displayName:'Luz',joinedAt:stamp}),
+  ])]),200);
+  await expectStatus(read(`groups/${seeds[0]}`,user),200);
+  await expectStatus(resource(user,'createGroup',groupInput()),403);
+  await expectStatus(platform(operator,'grant',{uid:user.uid,mode:'permanent'}),200);
+  const results = await Promise.all([resource(user,'createGroup',groupInput()),resource(user,'createGroup',groupInput())]);
+  assert.deepEqual(results.map(result => result.status).sort(),[200,429]);
+  assert.equal((await currentState(user)).fields.mode.stringValue,'permanent');
+  await expectStatus(commit([{delete:`${database}/documents/groups/${seeds[1]}`}]),200);
+  await expectStatus(resource(user,'createGroup',groupInput()),200);
+  await delay(1050);
+  await expectStatus(platform(operator,'revoke',{uid:user.uid}),200);
+  await expectStatus(resource(user,'createGroup',groupInput()),403);
+  await expectStatus(read(`groups/${seeds[0]}`,user),200);
+  const news = (await expectStatus(read(`users/${user.uid}/notifications`,user),200)).documents;
+  for (const type of ['creationGranted','creationRevoked']) {
+    assert.ok(news.some(message => message.fields.type.stringValue === type));
+  }
+});
+
+test('el cupo de intercambios ignora expirados y cancelados y se aplica a fechas editadas', async () => {
+  const f = await fixture({status:'draft'});
+  const datePast = Date.UTC(2020,1,1);
+  await expectStatus(resource(f.member, 'createExchange', newExchange(f.groupId)),403);
+  const results = await Promise.all(Array.from({length:3},()=>resource(f.admin,'createExchange',newExchange(f.groupId))));
+  assert.deepEqual(results.map(result=>result.status).sort(),[200,200,429]);
+  const expired = {...newExchange(f.groupId), date:datePast};
+  await expectStatus(resource(f.admin,'createExchange',expired),200);
+  await expectStatus(resource(f.admin,'editExchange',{...expired,date:date.getTime()}),429);
+  await expectStatus(commit([docWrite(f.exchange,{creatorUid:f.admin.uid, name:'Cancelado', description:'',
+    status:'canceled', date, createdAt:stamp, updatedAt:stamp})]),200);
+  await expectStatus(resource(f.admin,'editExchange',{...expired,date:date.getTime()}),200);
+});
+
+test('los límites son configurables y los participantes no exceden el cupo en paralelo', async () => {
+  const [f, operator, third, fourth] = await Promise.all([fixture({status:'draft',linked:false}),adminFixture(),account(),account()]);
+  await expectStatus(platform(operator,'limits',{limits:{groups:3,exchanges:3,participants:101}}),400);
+  await expectStatus(platform(operator,'limits',{limits:{groups:3,exchanges:3,participants:2}}),200);
+  await expectStatus(commit([third,fourth].map(person => docWrite(`${f.group}/members/${person.uid}`,{
+    uid:person.uid,role:'member',displayName:'Integrante',joinedAt:stamp,
+  }))),200);
+  const choose = (actor,add,remove=[]) => resource(actor,'selection',{groupId:f.groupId,exchangeId:f.exchangeId,add,remove});
+  await expectStatus(choose(operator,[],[f.adminId]),403);
+  await expectStatus(choose(f.member,[],[f.adminId]),403);
+  await expectStatus(choose(f.admin,[],[f.memberId]),200);
+  await expectStatus(choose(f.admin,[`account_${operator.uid}`]),403);
+  const results = await Promise.all([third,fourth].map(person => choose(f.admin,[`account_${person.uid}`])));
+  assert.deepEqual(results.map(result=>result.status).sort(),[200,429]);
+  const roster = (await expectStatus(read(`${f.exchange}/participants`,f.admin),200)).documents;
+  assert.equal(roster.length,2);
+  await expectStatus(resource(operator,'createGroup',groupInput()),200);
+  const drawn = await expectStatus(call('finalizeDraw',f.admin,f),200);
+  assert.equal(drawn.result.status,'drawn');
+  await expectStatus(call('getMyDrawGifts',operator,f),403);
+  await expectStatus(call('getMyDrawResult',operator,f,{giverId:f.adminId}),403);
+  await expectStatus(call('getParticipantPreferences',operator,f,{giverId:f.adminId}),403);
+  await expectStatus(read(`${f.exchange}/assignments/${f.adminId}`,operator),403);
+});
+
+test('solicitudes e historial resuelven identidad confiable y manejan cuentas incompletas o eliminadas', async () => {
+  const [operator, requester, incomplete] = await Promise.all([adminFixture('Elena Revisora'), account(), account()]);
+  const emailOf = actor => JSON.parse(Buffer.from(actor.token.split('.')[1], 'base64url').toString()).email;
+  await expectStatus(commit([accountProfile(requester,'Tutor de prueba')]),200);
+  await expectStatus(platform(requester,'request',{reason:'Quiero organizar un intercambio', uid:operator.uid,
+    name:'Identidad inventada',email:'inventado@example.test'}),200);
+  await expectStatus(platform(incomplete,'request',{reason:'Perfil incompleto'}),200);
+  const deleted = 'identidad-eliminada-' + key();
+  await expectStatus(commit([docWrite('platformRequests/' + key(),{
+    uid:deleted, status:'pending', reason:'Cuenta anterior', createdAt:stamp,
+    name:'Nombre desactualizado', email:'retirado@example.test',
+  })]),200);
+  await expectStatus(platform(requester,'requests'),403);
+  const listed = (await expectStatus(platform(operator,'requests',{pending:true}),200)).result.items;
+  const byUid = new Map(listed.map(item => [item.uid,item]));
+  assert.deepEqual(byUid.get(requester.uid).requester,{name:'Tutor de prueba',email:emailOf(requester),status:'registered'});
+  assert.deepEqual(byUid.get(incomplete.uid).requester,{name:'Cuenta sin nombre',email:emailOf(incomplete),status:'incomplete'});
+  assert.deepEqual(byUid.get(deleted).requester,{name:'Cuenta eliminada',email:null,status:'deleted'});
+  await expectStatus(platform(operator,'approve',{requestId:byUid.get(deleted).id, mode:'once'}),404);
+  await expectStatus(platform(operator,'reject',{requestId:byUid.get(requester.uid).id, reason:'Cierre de prueba'}),200);
+  const history = (await expectStatus(platform(operator,'history'),200)).result.items;
+  const event = history.find(item => item.targetUid === requester.uid);
+  assert.equal(event.actor.name,'Elena Revisora');
+  assert.equal(event.actor.email,emailOf(operator));
+  assert.equal(event.target.name,'Tutor de prueba');
+  assert.deepEqual(event.changes,{before:{authorization:'none'},after:{authorization:'none'}});
+});
+
+test('hereda y restablece límites independientes sin consumir ni renovar una autorización', async () => {
+  const [operator, user, outside] = await Promise.all([adminFixture(), account(), account()]);
+  await expectStatus(commit([accountProfile(user,'Titular'), docWrite('platformSettings/limits',{
+    groups:3,exchanges:3,participants:100,
+  })]),200);
+  const policy = async () => (await expectStatus(platform(operator,'userPolicy',{uid:user.uid}),200)).result;
+  assert.deepEqual((await policy()).effective,{groups:3,exchanges:3,participants:100});
+  await expectStatus(platform(outside,'userLimits',{uid:user.uid,limits:{groups:12}}),403);
+  await expectStatus(platform(operator,'userLimits',{uid:user.uid,limits:{participants:101}}),400);
+  await expectStatus(platform(operator,'userLimits',{uid:user.uid,limits:{groups:2.5}}),400);
+  await expectStatus(platform(operator,'userLimits',{uid:user.uid,limits:{mode:'permanent'}}),400);
+  await expectStatus(platform(operator,'grant',{uid:user.uid,mode:'once'}),200);
+  await delay(1050);
+  await expectStatus(platform(operator,'userLimits',{uid:user.uid,limits:{groups:1, participants:8}}),200);
+  assert.deepEqual((await policy()).effective,{groups:1,exchanges:3,participants:8});
+  const existing = key();
+  await expectStatus(commit([docWrite('groups/'+existing,{ownerUid:user.uid,name:'Grupo anterior',
+    description:'',createdAt:stamp,updatedAt:stamp})]),200);
+  await expectStatus(resource(user,'createGroup',groupInput()),429);
+  assert.equal((await policy()).authorization,'once');
+  await delay(1050);
+  await expectStatus(platform(operator,'userLimits',{uid:user.uid,limits:{groups:null}}),200);
+  assert.deepEqual((await policy()).custom,{participants:8});
+  assert.deepEqual((await policy()).effective,{groups:3,exchanges:3,participants:8});
+  await expectStatus(resource(user,'createGroup',groupInput()),200);
+  assert.equal((await policy()).authorization,'none');
+  await delay(1050);
+  await expectStatus(platform(operator,'userLimits',{uid:user.uid,limits:{participants:null}}),200);
+  assert.deepEqual((await policy()).custom,{});
+  assert.equal((await policy()).authorization,'none');
+  assert.equal((await policy()).groups,2);
+  const history = (await expectStatus(platform(operator,'history'),200)).result.items;
+  assert.ok(history.some(x => x.action === 'userLimits' && x.targetUid === user.uid &&
+    x.changes.before.limits.groups === 1 && x.changes.after.limits.groups === undefined &&
+    x.changes.after.limits.participants === 8));
+});
+
+test('cupo del propietario se aplica al administrador y soporta reducciones y concurrencia', async () => {
+  const [f, operator, delegated, other] = await Promise.all([
+    fixture({status:'draft', linked:false}), adminFixture(), account(), account(),
+  ]);
+  await expectStatus(commit([
+    accountProfile(f.admin,'Titular del grupo'), accountProfile(delegated,'Administrador delegado'),
+    docWrite(`${f.group}/members/${delegated.uid}`,{uid:delegated.uid,role:'admin',displayName:'Administrador',joinedAt:stamp}),
+    docWrite(`${f.group}/members/${other.uid}`,{uid:other.uid,role:'member',displayName:'Integrante',joinedAt:stamp}),
+    docWrite(`platformAccess/${delegated.uid}`,{mode:'permanent',limits:{exchanges:8,participants:8}}),
+  ]),200);
+  await expectStatus(platform(operator,'userLimits',{uid:f.admin.uid,limits:{exchanges:2,participants:2}}),200);
+  const exchanges = await Promise.all([f.admin,delegated].map(actor =>
+    resource(actor,'createExchange',newExchange(f.groupId))));
+  assert.deepEqual(exchanges.map(result=>result.status).sort(),[200,429]);
+  const choose = (add, remove=[]) => resource(delegated,'selection',{groupId:f.groupId,exchangeId:f.exchangeId,add,remove});
+  await expectStatus(choose([`account_${other.uid}`]),429);
+  await delay(1050);
+  await expectStatus(platform(operator,'userLimits',{uid:f.admin.uid,limits:{exchanges:1,participants:1}}),200);
+  const usage = (await expectStatus(platform(operator,'userUsage',{uid:f.admin.uid}),200)).result.groups;
+  assert.equal(usage[0].active,2);
+  assert.ok(usage[0].exchanges.some(item => item.participants === 2));
+  await expectStatus(resource(delegated,'createExchange',newExchange(f.groupId)),429);
+  await expectStatus(choose([`account_${other.uid}`],[f.memberId]),200);
+  await expectStatus(choose([],[f.adminId]),200);
+  await expectStatus(choose([f.memberId]),429);
+  const roster = (await expectStatus(read(`${f.exchange}/participants`,f.admin),200)).documents;
+  assert.equal(roster.length,1);
+  assert.ok(roster[0].name.endsWith(`account_${other.uid}`));
+});

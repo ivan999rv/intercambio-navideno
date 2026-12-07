@@ -78,11 +78,13 @@ try {
     $only = 'auth,firestore'
     if ($Backend) {
         $backendRoot = Join-Path $root 'functions'
-        & npm.cmd --prefix $backendRoot run build
-        if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el backend.' }
         $backendCopy = Join-Path $scratch 'functions'
         New-Item -ItemType Directory -Path $backendCopy | Out-Null
-        foreach ($entry in @('package.json', 'lib', 'node_modules')) {
+        $compiler = Join-Path $backendRoot 'node_modules/typescript/bin/tsc'
+        $tsconfig = Join-Path $backendRoot 'tsconfig.json'
+        & node.exe $compiler -p $tsconfig --outDir (Join-Path $backendCopy 'lib')
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el backend aislado.' }
+        foreach ($entry in @('package.json', 'node_modules')) {
             Copy-Item -LiteralPath (Join-Path $backendRoot $entry) -Destination $backendCopy -Recurse
         }
         $config.functions = @{ source = 'functions'; runtime = 'nodejs22' }

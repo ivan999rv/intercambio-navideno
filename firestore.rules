@@ -7,12 +7,23 @@ rules_version = '2';
 // groups/{groupId}/drawGrants/{uid}: joinedAt de la membresía autorizada.
 // groups/{groupId}/groupAccessEvents/{id}: actor, integrante, acción y fecha.
 // Ambos documentos se escriben mediante el servicio de permisos.
+// platformAdmins/{uid} y platformAccess/{uid}: autoridad global administrada
+// por el servidor. Los clientes consultan únicamente su propio estado.
+// platformRequests, platformAudit, platformSettings y platformLocks son privados.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isVerifiedOwner(uid) {
       return request.auth != null &&
         request.auth.uid == uid &&
         request.auth.token.email_verified == true;
+    }
+
+    match /platformAdmins/{uid} {
+      allow get: if isVerifiedOwner(uid);
+    }
+
+    match /platformAccess/{uid} {
+      allow get: if isVerifiedOwner(uid);
     }
 
     function isValidProfile(profile, uid) {
@@ -289,13 +300,8 @@ service cloud.firestore {
 
     match /groups/{groupId} {
       allow get: if isMember(groupId);
-      allow create: if verified() && validGroupId(groupId) &&
-        validGroup(request.resource.data) &&
-        request.resource.data.ownerUid == request.auth.uid &&
-        request.resource.data.createdAt == request.time &&
-        request.resource.data.updatedAt == request.time &&
-        memberCreated(groupId, request.auth.uid, 'owner') &&
-        getAfter(indexPath(groupId, request.auth.uid)).data.joinedAt == request.time;
+      // Authoritative creation checks and consumes the global authorization.
+      allow create: if false;
       allow update: if canManage(groupId) && validGroup(request.resource.data) &&
         request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['name', 'description', 'updatedAt']) &&
@@ -361,12 +367,8 @@ service cloud.firestore {
 
       match /exchanges/{exchangeId} {
         allow get, list: if isMember(groupId);
-        allow create: if canManage(groupId) && validExchange(request.resource.data) &&
-          !exists(/databases/$(database)/documents/groups/$(groupId)/exchangeDeletions/$(exchangeId)) &&
-          request.resource.data.creatorUid == request.auth.uid &&
-          request.resource.data.status == 'draft' &&
-          request.resource.data.createdAt == request.time &&
-          request.resource.data.updatedAt == request.time;
+        // Creating or reactivating capacity requires a server transaction.
+        allow create: if false;
         allow update: if canManage(groupId) && editableExchange(resource.data) &&
           validExchange(request.resource.data) &&
           request.resource.data.updatedAt == request.time &&
@@ -375,13 +377,7 @@ service cloud.firestore {
         match /participants/{participantId} {
           // The roster contains references only. Preferences are in a private document.
           allow get, list: if isMember(groupId) && availableExchange(groupId, exchangeId);
-          allow create: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
-            validRegistration(groupId, participantId, request.resource.data);
-          allow update: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sourceAt', 'registeredAt']) &&
-            request.resource.data.sourceAt != resource.data.sourceAt &&
-            validRegistration(groupId, participantId, request.resource.data);
-          allow delete: if canManage(groupId) && editableExchangeAfter(groupId, exchangeId);
+          allow create, update, delete: if false;
 
           match /private/preferences {
             allow get: if verified() && availableExchange(groupId, exchangeId) &&
@@ -426,7 +422,7 @@ service cloud.firestore {
     function validExchangeChange(before, after) {
       let changed = after.diff(before).affectedKeys();
       return (after.status == before.status &&
-              changed.hasOnly(['name', 'description', 'date', 'budgetCents', 'updatedAt'])) ||
+              changed.hasOnly(['name', 'description', 'budgetCents', 'updatedAt'])) ||
         (changed.hasOnly(['status', 'updatedAt']) &&
           after.status == 'canceled');
     }

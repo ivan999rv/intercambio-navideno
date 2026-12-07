@@ -21,6 +21,15 @@ class WelcomeAnimation extends StatefulWidget {
 class _WelcomeAnimationState extends State<WelcomeAnimation>
     with SingleTickerProviderStateMixin {
   static const _prompt = '¿Quién te';
+  // Visible edges of the official artwork within its 2172 × 724 canvas.
+  static const _logoLeftInset = 296 / 2172;
+  static const _logoRightInset = 306 / 2172;
+  static const _logoBottomInset = 69 / 724;
+  static const _artworkWidth = 1 - _logoLeftInset - _logoRightInset;
+  static const _artworkAlignment = Alignment(
+    (_logoLeftInset - _logoRightInset) / (_logoLeftInset + _logoRightInset),
+    0,
+  );
 
   late final AnimationController _controller;
 
@@ -55,13 +64,16 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
     ).transform(_controller.value);
   }
 
+  TextPainter _layoutText(String text, TextStyle style, double width) =>
+      TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.localeOf(context),
+      )..layout(maxWidth: width);
+
   double _textHeight(String text, TextStyle style, double width) {
-    final painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      locale: Localizations.localeOf(context),
-    )..layout(maxWidth: width);
+    final painter = _layoutText(text, style, width);
     final height = painter.height;
     painter.dispose();
     return height;
@@ -88,10 +100,24 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
           child: LayoutBuilder(
             builder: (context, constraints) {
               final width = constraints.maxWidth;
+              const questionGap = TocoSpace.xs;
+              final question = _layoutText('?', promptStyle, width);
+              final questionWidth = question.width;
+              final questionDescent =
+                  question.height -
+                  question.computeDistanceToActualBaseline(
+                    TextBaseline.alphabetic,
+                  );
+              question.dispose();
               final logoWidth = math.min(
-                width,
+                math.min(
+                  width,
+                  math.max(0, width - questionGap - questionWidth) /
+                      _artworkWidth,
+                ),
                 math.min(320.0, MediaQuery.sizeOf(context).height * .9),
               );
+              final logoHeight = logoWidth / 3;
               const taglineGap = TocoSpace.lg;
               const ruleHeight = 2.0;
               final textSpace = math.max(
@@ -108,6 +134,7 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
                   final promptIn = _progress(0, 600);
                   final logoIn = _progress(600, 1400);
                   final recenter = _progress(1400, 2200);
+                  final questionOpacity = 1 - recenter;
                   final taglineIn = _progress(2200, 2800);
 
                   return Column(
@@ -136,25 +163,42 @@ class _WelcomeAnimationState extends State<WelcomeAnimation>
                           opacity: logoIn,
                           child: Transform.scale(
                             scale: .95 + .05 * logoIn,
-                            child: SizedBox(
-                              width: logoWidth,
-                              child: AspectRatio(
-                                aspectRatio: 3,
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    logo,
-                                    Positioned(
-                                      left: logoWidth * .84,
-                                      bottom: logoWidth * .08,
-                                      child: Opacity(
-                                        opacity: 1 - recenter,
-                                        child: Text('?', style: promptStyle),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Align(
+                                  widthFactor: _artworkWidth,
+                                  alignment: _artworkAlignment,
+                                  child: SizedBox(
+                                    width: logoWidth,
+                                    height: logoHeight,
+                                    child: logo,
+                                  ),
+                                ),
+                                SizedBox(width: questionGap * questionOpacity),
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                    bottom: math.max(
+                                      0,
+                                      logoHeight * _logoBottomInset -
+                                          questionDescent,
+                                    ),
+                                  ),
+                                  child: Align(
+                                    widthFactor: questionOpacity,
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: Opacity(
+                                      opacity: questionOpacity,
+                                      child: Text(
+                                        '?',
+                                        style: promptStyle,
+                                        softWrap: false,
                                       ),
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
                         ),

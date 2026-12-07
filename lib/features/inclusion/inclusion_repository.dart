@@ -43,7 +43,12 @@ enum NotificationType {
   accepted,
   rejected,
   canceled,
-  drawAvailable;
+  drawAvailable,
+  creationRequested,
+  creationApproved,
+  creationRejected,
+  creationGranted,
+  creationRevoked;
 
   String get title => switch (this) {
     requested => 'Nueva solicitud',
@@ -52,7 +57,14 @@ enum NotificationType {
     rejected => 'Solicitud rechazada',
     canceled => 'Solicitud cancelada',
     drawAvailable => '¡Tu intercambio ya tiene una sorpresa para ti!',
+    creationRequested => 'Nueva solicitud para crear grupos',
+    creationApproved => 'Solicitud para crear grupos aprobada',
+    creationRejected => 'Solicitud para crear grupos rechazada',
+    creationGranted => 'Puedes crear grupos',
+    creationRevoked => 'Autorización para crear grupos retirada',
   };
+
+  bool get platformNotice => index >= creationRequested.index;
 }
 
 class TocoNotification {
