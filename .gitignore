@@ -36,6 +36,7 @@ migrate_working_dir/
 # Firebase CLI, local configuration and private credentials
 /.firebase/
 /billing-control/env.local.yaml
+/billing-control/node_modules/
 /functions/node_modules/
 /functions/lib/
 .runtimeconfig.json

@@ -1,3 +1,4 @@
 .gcloudignore
 env.local.yaml
 *.test.cjs
+node_modules/
