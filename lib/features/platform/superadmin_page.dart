@@ -513,6 +513,20 @@ class _SuperadminPageState extends State<SuperadminPage>
           busy: busy,
           onSave: (values) => _mutate('limits', {'limits': values}),
         ),
+        if (summary['registration'] case final Map registration)
+          _RegistrationCapacity(
+            key: ValueKey((
+              registration['maximum'],
+              registration['open'],
+              registration['total'],
+            )),
+            data: registration,
+            busy: busy,
+            onSave: (maximum, open) => _mutate('updateRegistrationPolicy', {
+              'maximum': maximum,
+              'open': open,
+            }),
+          ),
       ],
       if (_loaded && failure == null && summary == null && _items.isEmpty)
         const Padding(
@@ -571,6 +585,115 @@ class _SuperadminPageState extends State<SuperadminPage>
             ],
     ),
   );
+}
+
+class _RegistrationCapacity extends StatefulWidget {
+  const _RegistrationCapacity({
+    required this.data,
+    required this.busy,
+    required this.onSave,
+    super.key,
+  });
+
+  final Map data;
+  final bool busy;
+  final Future<void> Function(int, bool) onSave;
+
+  @override
+  State<_RegistrationCapacity> createState() => _RegistrationCapacityState();
+}
+
+class _RegistrationCapacityState extends State<_RegistrationCapacity> {
+  late final _maximum = TextEditingController(
+    text: '${widget.data['maximum']}',
+  );
+  late var _open = widget.data['open'] == true;
+  final _form = GlobalKey<FormState>();
+
+  @override
+  void dispose() {
+    _maximum.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    final maximum = int.parse(_maximum.text.trim());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('¿Guardar la capacidad de registro?'),
+        content: const Text(
+          'El cambio se aplica a las nuevas cuentas. Las cuentas existentes conservan el acceso.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true) await widget.onSave(maximum, _open);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = widget.data['initialized'] == true;
+    final total = widget.data['total'] as int;
+    final maximum = widget.data['maximum'] as int;
+    return WorkspaceCard(
+      child: Form(
+        key: _form,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const WorkspaceHeading('Capacidad de registro'),
+            if (!initial)
+              const Text(
+                'El registro está suspendido hasta inicializar el censo de cuentas.',
+              )
+            else ...[
+              Text(
+                'Cuentas contabilizadas $total · Lugares disponibles ${(maximum - total).clamp(0, maximum)}',
+              ),
+              const SizedBox(height: TocoSpace.md),
+              TextFormField(
+                controller: _maximum,
+                keyboardType: TextInputType.number,
+                enabled: !widget.busy,
+                decoration: const InputDecoration(
+                  labelText: 'Máximo de cuentas',
+                ),
+                validator: (value) {
+                  final parsed = int.tryParse(value?.trim() ?? '');
+                  return parsed == null || parsed < 1 || parsed > 50000
+                      ? 'Usa un entero entre 1 y 50,000.'
+                      : null;
+                },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _open,
+                title: const Text('Permitir nuevos registros'),
+                onChanged: widget.busy
+                    ? null
+                    : (value) => setState(() => _open = value),
+              ),
+              FilledButton(
+                onPressed: widget.busy ? null : _save,
+                child: const Text('Guardar capacidad'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _LimitsEditor extends StatefulWidget {

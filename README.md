@@ -224,6 +224,61 @@ La consulta administrativa exige una sesión activa y comprueba membresía y con
 
 Para la revisión local, usa el SDK de Node 22 ya configurado y ejecuta `npm.cmd --prefix functions run build`. Con Auth, Firestore y Functions locales disponibles, abre Tocó con `flutter run -d chrome --dart-define=TOCO_USE_EMULATORS=true`. Si no hay emuladores activos, puedes iniciarlos con `firebase emulators:start --only auth,firestore,functions --project toco-aaae8`. Las pruebas automatizadas usan el lanzador aislado en `test/emulator` y el proyecto `demo-toco-reglas`.
 
+## Fase 3.10.2
+
+### Compilar y validar en local
+
+Usa `--dart-define=TOCO_ENV=local` con el conjunto de emuladores correspondiente. El valor anterior `--dart-define=TOCO_USE_EMULATORS=true` sigue habilitando el entorno local. El modo de producción requiere `--dart-define=TOCO_ENV=production`. Una configuración ausente o combinada se rechaza antes del arranque de Firebase.
+
+Desde la raíz, con Node 22, Java, Firebase CLI y Flutter disponibles:
+
+```powershell
+flutter run -d chrome --web-hostname localhost --web-port 5000 --dart-define=TOCO_ENV=local
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1 -Backend
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1 -Notifications
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\test\emulator\run_firestore_rules_tests.ps1 -Registration
+node --test billing-control/policy.test.cjs
+```
+
+El lanzador compila a una carpeta temporal, usa `demo-toco-reglas` y habilita el registro bloqueante solo para `-Registration`. Las versiones de correo y Google del emulador ejercitan el endpoint de Auth y `beforeUserCreated`. El OAuth, el correo real, App Check, IAM y el límite de siete segundos de Identity Platform deberán verificarse en un entorno autorizado. El modo manual ordinario conserva sus altas de prueba. El punto de entrada de producción y la lista de exclusión de Firebase omiten el reloj de pruebas.
+
+En un clon limpio, instala las dependencias de Functions con `npm ci --prefix functions` usando Node 22. La configuración de Firebase compila TypeScript antes de un despliegue autorizado. [TypeScript en Firebase Functions](https://firebase.google.com/docs/functions/typescript)
+
+### Preparación para publicar, pendiente de autorización
+
+1. Verifica el inventario, habilita las APIs autorizadas y prepara la configuración `functions/.env.toco-aaae8` a partir de `functions/production.env.example`. El backend exige el proyecto `toco-aaae8` y `TOCO_ENV=production`. Firestore está en `northamerica-south1`. Las Functions y el cliente callable apuntan a `us-central1`. El CLI obtiene la región del trigger de la base cuando se omite `eventTrigger.region`. En el despliegue autorizado confirma que el trigger de Eventarc quede en México y su destino en Iowa. La prueba local no valida la conexión entre regiones. Revisa la latencia y la transferencia entre ambas ubicaciones. [Regiones de Firebase Functions](https://firebase.google.com/docs/functions/locations) · [Eventarc y Firestore](https://docs.cloud.google.com/eventarc/standard/docs/run/route-trigger-cloud-firestore)
+2. Mantén cerrada la creación pública de cuentas durante el aprovisionamiento. Identity Platform y el registro de la función bloqueante `admitNewAccount` son requisitos para publicar. En la fase autorizada, mantén `client.permissions.disabledUserSignup=true` en la configuración del proyecto de Identity Platform mientras instalas la función y preparas la primera cuenta con permisos IAM. Verifica que la configuración de Identity Platform apunte `beforeCreate` a `admitNewAccount`. Conserva deshabilitados los proveedores fuera de alcance, incluido anónimo. Prueba altas sin preparación directamente en la API de Auth y valida correo y Google con una invitación válida en un entorno independiente. Una vez instalada y verificada la función, restablece `disabledUserSignup=false` mientras el registro de Tocó sigue suspendido, prueba el rechazo directo y habilita el registro privado desde el panel. App Check ayuda a contener automatizaciones. La función bloqueante impide guardar nuevas cuentas que no tengan una invitación preparada. [Configuración de Identity Platform](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v2/Config) · [Eventos bloqueantes oficiales](https://firebase.google.com/docs/auth/extend-with-blocking-functions?gen=2nd) · [Límites de Auth](https://firebase.google.com/docs/auth/limits)
+3. Prepara la primera cuenta con un operador IAM, mediante Firebase Admin SDK o administración de Auth, con el correo real de su titular. Confirma la identidad y el control del correo antes de aceptar la verificación. Con una sesión ADC de operador autorizada y el UID ya activo y verificado, ejecuta desde la raíz, exclusivamente en la fase de publicación:
+
+   ```powershell
+   $env:GOOGLE_CLOUD_PROJECT = 'toco-aaae8'
+   $env:TOCO_PROVISION_CONFIRM = 'toco-aaae8'
+   $uidInicial = Read-Host 'UID verificado de Auth'
+   node .\functions\tools\bootstrap-production.cjs --initialize $uidInicial
+   Remove-Item Env:TOCO_PROVISION_CONFIRM
+   ```
+
+   La operación registra el primer rol y un censo de **todas las cuentas de Auth** con máximo 50 y altas suspendidas. Habilita las altas desde la pestaña Límites cuando el bloqueo esté instalado y verificado. Para conciliar después de eliminaciones de cuentas o fallos posteriores a la admisión, suspende las altas y espera un minuto. Usa el mismo procedimiento con `--reconcile`, confirma el censo y reabre desde el panel. Las personas a cargo mantienen sus propios perfiles y quedan fuera del censo. El control de titular del código se mantiene hasta su canje o vencimiento. Una cuenta que haya verificado su correo después del vencimiento puede aceptar un código nuevo con su sesión existente.
+4. Prepara App Check primero en observación con `TOCO_ENABLE_APP_CHECK=true` y, en web, `TOCO_RECAPTCHA_SITE_KEY`. Para Android, vincula el proyecto a Play Integrity según la guía de Google y registra la huella de la **firma definitiva**. Para distribución exclusivamente externa, Google indica dejar `PLAY_RECOGNIZED` y `LICENSED` como no obligatorios y exigir integridad del dispositivo. Mantén `TOCO_ENFORCE_APP_CHECK=false` en Functions hasta validar Chrome, Safari, PWA y el APK firmado. El estado actual conserva App Check sin activación automática. El nivel gratuito documentado de Identity Platform para correo y redes sociales cubre hasta 50,000 MAU en Blaze. La función bloqueante, prevalidación, transacciones y TTL tienen su propio consumo. reCAPTCHA Enterprise tiene 10,000 evaluaciones gratuitas por mes. [Identidad](https://cloud.google.com/identity-platform/pricing) · [App Check](https://firebase.google.com/docs/app-check) · [APK externo](https://firebase.google.com/docs/app-check/android/play-integrity-provider)
+5. Cuando el despliegue de Functions genere su repositorio en Iowa, prepara la limpieza con `firebase functions:artifacts:setpolicy --project toco-aaae8 --location us-central1 --days 7`. Verifica las imágenes y la política antes de aplicarla. Mantén la retención operativa de logs y registra solo las categorías de error. La tarea horaria sigue consumiendo consultas aun con los avisos en reposo. [Limpieza de imágenes](https://firebase.google.com/docs/functions/manage-functions#clean_up_deployment_artifacts)
+6. El control económico va en un **proyecto de control separado**. Sigue [el procedimiento del control](billing-control/README.md) para presupuesto, IAM, tópico, suscripción y verificación del corte. Usar el mismo proyecto que Tocó haría que el receptor dependa del producto al que debe desconectar.
+
+### APK y web
+
+- Android conserva el identificador `com.toco.intercambios`. El APK **firmado** se distribuye por WhatsApp. Conserva la misma clave y aumenta `versionCode` a través de la versión de Flutter para futuras actualizaciones. En la fase de firma, crea `android/key.properties` con `storeFile`, `storePassword`, `keyAlias` y `keyPassword`. El archivo y el almacén quedan excluidos de Git. Construcción futura `flutter build apk --release --dart-define=TOCO_ENV=production`. Activa `TOCO_ENABLE_ANDROID_PUSH` solo al validar el transporte real.
+- iPhone y computadora usan Firebase Hosting. Genera el sitio con `flutter build web --no-wasm-dry-run --dart-define=TOCO_ENV=production`. La configuración excluye `*.apk` de Hosting. No se generó la clave privada de firma en esta fase.
+
+### Comparación de consultas
+
+Con dos grupos de 30 intercambios cada uno, Inicio pasa de leer 60 documentos de intercambio a un máximo de 6 al abrirse. La primera ventana del historial carga 13 por grupo y muestra 12 resultados globales. En el detalle de un grupo carga hasta 13 y muestra 12. «Cargar más» amplía la ventana en bloques de 12. Esta estrategia conserva en vivo las filas cargadas y deja que una fecha o estado actualizado vuelva a ordenarlas. Abrir la campana mantiene una sola suscripción de aplicación. Son conteos de documentos solicitados por consulta, previos al caché, a los índices y a las lecturas de reglas. Cada operación permitida con cuota agrega una lectura y una escritura condicional de su contador. La contención puede requerir lecturas adicionales. Si los grupos tienen pocos intercambios, el ahorro de lecturas es menor.
+
+| Aperturas de Inicio con ese ejemplo | Documentos antes | Documentos después |
+| ---: | ---: | ---: |
+| 33, una por integrante | 1,980 | Hasta 198 |
+| 99, tres por integrante | 5,940 | Hasta 594 |
+| 330, diez por integrante | 19,800 | Hasta 1,980 |
+
 ## Fase 3.9.3 en local
 
 Firestore conserva la campana en `users/{uid}/notifications` y los recibos en `notificationReads`. Las operaciones guardan avisos personales o un evento de grupo junto a la escritura de negocio. Functions reparte estos últimos por páginas usando las membresías vigentes. Las invitaciones dirigidas se envían desde **Invitaciones → Invitar a una cuenta de Tocó**, vencen en 24 horas y se aceptan con la misma cuenta verificada. Los enlaces y códigos abiertos siguen su flujo habitual.

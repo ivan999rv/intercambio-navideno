@@ -67,3 +67,28 @@ abstract interface class LiveWorkspaceRepository {
   Stream<void> watchRosterChanges(String groupId, String exchangeId);
   Future<void> deleteExchange(String groupId, String exchangeId);
 }
+
+const exchangePageSize = 12;
+
+class ExchangePage<T> {
+  const ExchangePage(this.items, this.hasMore);
+
+  final List<T> items;
+  final bool hasMore;
+
+  factory ExchangePage.window(List<T> ordered, int visible) => ExchangePage(
+    List.unmodifiable(ordered.take(visible)),
+    ordered.length > visible,
+  );
+}
+
+abstract interface class PagedExchangeWorkspace {
+  Stream<ExchangePage<GiftExchange>> watchGroupExchanges(
+    String groupId,
+    int visible,
+  );
+  Stream<ExchangePage<UpcomingExchange>> watchExchangeHistory(
+    String uid,
+    int visible,
+  );
+}

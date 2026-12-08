@@ -171,23 +171,44 @@ class FirebaseAuthService implements AuthRepository {
     }
   }
 
-  AuthFailure _failure(
-    FirebaseAuthException error,
-  ) => AuthFailure(switch (error.code) {
-    'invalid-credential' || 'wrong-password' || 'user-not-found' =>
-      'Revisa el correo y la contraseña e inténtalo de nuevo.',
-    'email-already-in-use' => 'No se pudo crear esta cuenta. Intenta iniciar sesión o recuperar tu contraseña.',
-    'weak-password' || 'password-does-not-meet-requirements' =>
-      'La contraseña no cumple los requisitos. Elige otra.',
-    'invalid-email' => 'Introduce un correo electrónico válido.',
-    'network-request-failed' => 'Revisa tu conexión e inténtalo de nuevo.',
-    'too-many-requests' => 'Espera unos minutos antes de volver a intentarlo.',
-    'account-exists-with-different-credential' || 'credential-already-in-use' => 'Usa el método con el que registraste tu cuenta. Si usaste correo y contraseña, puedes recuperar tu contraseña.',
-    'popup-blocked' => 'Permite ventanas emergentes para Tocó y vuelve a tocar el botón de Google. También puedes usar correo y contraseña.',
-    'unauthorized-domain' ||
-    'operation-not-allowed' ||
-    'configuration-not-found' => 'Este método de acceso aún requiere configuración. Prueba otro método o inténtalo más tarde.',
-    'user-disabled' => 'No se pudo acceder a la cuenta. Contacta con soporte.',
-    _ => 'No se pudo completar la solicitud. Inténtalo de nuevo.',
-  });
+  AuthFailure _failure(FirebaseAuthException error) {
+    if (const {
+      'internal-error',
+      'blocking-function-error',
+      'invalid-credential',
+    }.contains(error.code)) {
+      final message = error.message ?? '';
+      const registrationMessages = [
+        'Necesitas una invitación válida para registrarte.',
+        'Esta invitación fue revocada.',
+        'Esta invitación ya venció.',
+        'Esta invitación ya se utilizó.',
+        'Tocó alcanzó su límite de cuentas.',
+        'Los nuevos registros están temporalmente suspendidos.',
+      ];
+      for (final allowed in registrationMessages) {
+        if (message.contains(allowed)) return AuthFailure(allowed);
+      }
+    }
+    return AuthFailure(switch (error.code) {
+      'invalid-credential' || 'wrong-password' || 'user-not-found' =>
+        'Revisa el correo y la contraseña e inténtalo de nuevo.',
+      'email-already-in-use' => 'No se pudo crear esta cuenta. Intenta iniciar sesión o recuperar tu contraseña.',
+      'weak-password' || 'password-does-not-meet-requirements' =>
+        'La contraseña no cumple los requisitos. Elige otra.',
+      'invalid-email' => 'Introduce un correo electrónico válido.',
+      'network-request-failed' => 'Revisa tu conexión e inténtalo de nuevo.',
+      'too-many-requests' =>
+        'Espera unos minutos antes de volver a intentarlo.',
+      'account-exists-with-different-credential' ||
+      'credential-already-in-use' => 'Usa el método con el que registraste tu cuenta. Si usaste correo y contraseña, puedes recuperar tu contraseña.',
+      'popup-blocked' => 'Permite ventanas emergentes para Tocó y vuelve a tocar el botón de Google. También puedes usar correo y contraseña.',
+      'unauthorized-domain' ||
+      'operation-not-allowed' ||
+      'configuration-not-found' => 'Este método de acceso aún requiere configuración. Prueba otro método o inténtalo más tarde.',
+      'user-disabled' =>
+        'No se pudo acceder a la cuenta. Contacta con soporte.',
+      _ => 'No se pudo completar la solicitud. Inténtalo de nuevo.',
+    });
+  }
 }

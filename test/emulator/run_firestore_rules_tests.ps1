@@ -1,4 +1,4 @@
-﻿param([switch]$Backend, [switch]$Notifications)
+﻿param([switch]$Backend, [switch]$Notifications, [switch]$Registration)
 
 $ErrorActionPreference = 'Stop'
 
@@ -11,7 +11,7 @@ $ports = @{
     logging = 14500
     websocket = 19150
 }
-if ($Backend -or $Notifications) {
+if ($Backend -or $Notifications -or $Registration) {
     $Backend = $true
     $ports.functions = 15001
     $ports.eventarc = 19299
@@ -32,7 +32,7 @@ if (Test-Path -LiteralPath $locator) {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$testName = if ($Notifications) { 'notifications_backend_test.mjs' } elseif ($Backend) { 'draw_backend_test.mjs' } else { 'firestore_rules_test.mjs' }
+$testName = if ($Registration) { 'registration_backend_test.mjs' } elseif ($Notifications) { 'notifications_backend_test.mjs' } elseif ($Backend) { 'draw_backend_test.mjs' } else { 'firestore_rules_test.mjs' }
 $testFile = Join-Path $PSScriptRoot $testName
 $firebase = Get-Command firebase.cmd -ErrorAction Stop
 Get-Command node.exe -ErrorAction Stop | Out-Null
@@ -91,6 +91,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar el backend aislado.' }
         foreach ($entry in @('package.json', 'node_modules')) {
             Copy-Item -LiteralPath (Join-Path $backendRoot $entry) -Destination $backendCopy -Recurse
+        }
+        $manifestPath = Join-Path $backendCopy 'package.json'
+        $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+        $manifest.main = 'lib/local.js'
+        [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 8))
+        if ($Registration) {
+            [IO.File]::WriteAllText((Join-Path $backendCopy '.env.local'), 'TOCO_TEST_REGISTRATION=true')
         }
         $config.functions = @{ source = 'functions'; runtime = 'nodejs22' }
         $config.emulators.functions = @{ host = $loopback; port = $ports.functions }

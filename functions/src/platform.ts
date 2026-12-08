@@ -3,6 +3,7 @@ import {FieldPath, FieldValue, Timestamp, type DocumentSnapshot, type Firestore,
 import {HttpsError} from "firebase-functions/v2/https";
 import {type Actor, validId} from "./access";
 import {activeExchanges, applyLimitPatch, effectiveLimits, limitKeys, limits, mexicoCalendarDay, overrides, parseLimits} from "./platform-limits";
+import {registrationCapacity} from "./registration";
 
 export const accessRef = (db: Firestore, uid: string) => db.collection("platformAccess").doc(uid);
 export const adminRef = (db: Firestore, uid: string) => db.collection("platformAdmins").doc(uid);
@@ -230,13 +231,15 @@ async function userUsage(db: Firestore, uid: string, data: Record<string, unknow
 }
 
 async function overview(db: Firestore) {
-  const [users, groups, exchanges, creators, pending, configuration] = await Promise.all([
+  const [users, groups, exchanges, creators, pending, configuration, registration] = await Promise.all([
     db.collection("users").count().get(), db.collection("groups").count().get(),
     db.collectionGroup("exchanges").count().get(), db.collection("platformAccess").where("mode", "in", ["once", "permanent"]).count().get(),
     requests(db).where("status", "==", "pending").count().get(), settingsRef(db).get(),
+    db.doc("platformSettings/registration").get(),
   ]);
   return {users: users.data().count, groups: groups.data().count, exchanges: exchanges.data().count,
-    creators: creators.data().count, pending: pending.data().count, limits: limits(configuration)};
+    creators: creators.data().count, pending: pending.data().count, limits: limits(configuration),
+    registration: registrationCapacity(registration)};
 }
 
 function cursorFor(doc: DocumentSnapshot, field: string | null) {

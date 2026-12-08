@@ -5,6 +5,7 @@ import '../features/auth/controllers/auth_controller.dart';
 import '../features/groups/repositories/workspace_repository.dart';
 import '../features/invitations/services/pending_invitation.dart';
 import 'app_config.dart';
+import 'toco_environment.dart';
 import 'navigation/app_home.dart';
 import 'theme/toco_theme.dart';
 
@@ -36,7 +37,7 @@ class TocoApp extends StatelessWidget {
       supportedLocales: const [Locale('es', 'MX')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: TocoTheme.light,
-      builder: kIsWeb && const bool.fromEnvironment('TOCO_USE_EMULATORS')
+      builder: kIsWeb && useFirebaseEmulators
           ? (context, child) => ColoredBox(
               color: TocoPalette.white,
               child: Padding(

@@ -2,7 +2,7 @@ import {getAuth} from "firebase-admin/auth";
 import {getMessaging} from "firebase-admin/messaging";
 import {FieldPath, FieldValue, Timestamp, type DocumentReference, type Firestore} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
-import {requireLocal} from "./access";
+import {requireWorkspace} from "./runtime";
 import {openNotice} from "./notification-access";
 import {eventKey, noticeRef, notificationCopy} from "./notification-events";
 import {detachDevice, deviceRef, readPush, settingsRef} from "./push-devices";
@@ -14,14 +14,11 @@ const lease = 5 * 60 * 1000;
 const disabled = () => new HttpsError("failed-precondition", "El envío de notificaciones no está habilitado.");
 
 export function notificationRuntime(): "mock" | "live" {
-  if (process.env.FUNCTIONS_EMULATOR === "true") {
-    requireLocal();
-    return "mock";
-  }
-  const project = process.env.GCLOUD_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
-  if (project !== "toco-aaae8" || process.env.TOCO_NOTIFICATIONS_ENABLED !== "true" ||
-      process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST) throw disabled();
-  return "live";
+  return requireWorkspace() === "local" ? "mock" : "live";
+}
+
+function pushEnabled(provider: "mock" | "live") {
+  return provider === "mock" || process.env.TOCO_NOTIFICATIONS_ENABLED === "true";
 }
 
 export async function queueNotice(db: Firestore, uid: string, id: string, now = Timestamp.now()) {
@@ -94,7 +91,7 @@ async function transmit(db: Firestore, ref: DocumentReference, job: NonNullable<
 }
 
 export async function deliverPush(db: Firestore, ref: DocumentReference, now: Timestamp, provider: "mock" | "live") {
-  if (notificationRuntime() !== provider) throw disabled();
+  if (notificationRuntime() !== provider || !pushEnabled(provider)) throw disabled();
   const job = await leaseDelivery(db, ref, now);
   if (!job) return false;
   let state = "sent";
@@ -126,12 +123,14 @@ export async function deliverPush(db: Firestore, ref: DocumentReference, now: Ti
 
 export async function deliverNotice(db: Firestore, uid: string, eventId: string, now = Timestamp.now()) {
   const provider = notificationRuntime();
+  if (!pushEnabled(provider)) return;
   const jobs = await queueNotice(db, uid, eventId, now);
   await Promise.all(jobs.map(job => deliverPush(db, job, now, provider)));
 }
 
 export async function resumePush(db: Firestore, now: Timestamp) {
   const provider = notificationRuntime();
+  if (!pushEnabled(provider)) return 0;
   const pending = await db.collection("pushDeliveries").where("dueAt", "<=", now).orderBy("dueAt")
     .orderBy(FieldPath.documentId()).limit(500).get();
   for (let index = 0; index < pending.size; index += 25) {

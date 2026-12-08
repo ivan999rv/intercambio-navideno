@@ -35,6 +35,7 @@ migrate_working_dir/
 
 # Firebase CLI, local configuration and private credentials
 /.firebase/
+/billing-control/env.local.yaml
 /functions/node_modules/
 /functions/lib/
 .runtimeconfig.json
@@ -48,6 +49,9 @@ migrate_working_dir/
 *.pem
 *.p12
 *.pfx
+*.jks
+*.keystore
+key.properties
 *.tmp
 
 # Symbolication related

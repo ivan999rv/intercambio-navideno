@@ -310,6 +310,7 @@ class NotificationsPage extends StatefulWidget {
   const NotificationsPage({
     required this.repository,
     required this.uid,
+    this.inbox,
     required this.onRequest,
     required this.onPending,
     required this.onGroup,
@@ -318,6 +319,7 @@ class NotificationsPage extends StatefulWidget {
 
   final InclusionRepository repository;
   final String uid;
+  final Stream<NotificationInbox>? inbox;
   final ValueChanged<TocoNotification> onRequest;
   final ValueChanged<String> onPending, onGroup;
 
@@ -329,11 +331,13 @@ class NotificationBell extends StatefulWidget {
   const NotificationBell({
     required this.repository,
     required this.uid,
+    this.inbox,
     required this.onPressed,
     super.key,
   });
   final InclusionRepository repository;
   final String uid;
+  final Stream<NotificationInbox>? inbox;
   final VoidCallback onPressed;
 
   @override
@@ -341,7 +345,7 @@ class NotificationBell extends StatefulWidget {
 }
 
 class _NotificationBellState extends State<NotificationBell> {
-  late final _inbox = widget.repository.watchInbox(widget.uid);
+  late final _inbox = widget.inbox ?? widget.repository.watchInbox(widget.uid);
 
   @override
   Widget build(BuildContext context) => StreamBuilder<NotificationInbox>(
@@ -377,9 +381,9 @@ class _NotificationBellState extends State<NotificationBell> {
 
 class _NotificationsPageState extends State<NotificationsPage>
     with WorkspaceAction<NotificationsPage> {
-  late Stream<NotificationInbox> _inbox = widget.repository.watchInbox(
-    widget.uid,
-  );
+  late Stream<NotificationInbox> _inbox =
+      widget.inbox ?? widget.repository.watchInbox(widget.uid);
+  int _retry = 0;
 
   IconData _icon(NotificationType type) => switch (type) {
     NotificationType.requested => Icons.person_add_outlined,
@@ -413,6 +417,7 @@ class _NotificationsPageState extends State<NotificationsPage>
 
   @override
   Widget build(BuildContext context) => StreamBuilder<NotificationInbox>(
+    key: ValueKey(_retry),
     stream: _inbox,
     builder: (context, snapshot) {
       final inbox = snapshot.data;
@@ -426,7 +431,9 @@ class _NotificationsPageState extends State<NotificationsPage>
             WorkspaceNotice(
               message: workspaceMessage(snapshot.error!),
               onRetry: () => setState(() {
-                _inbox = widget.repository.watchInbox(widget.uid);
+                _inbox =
+                    widget.inbox ?? widget.repository.watchInbox(widget.uid);
+                _retry++;
               }),
             )
           else if (inbox == null)

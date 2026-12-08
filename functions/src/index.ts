@@ -3,8 +3,12 @@ import {getAuth} from "firebase-admin/auth";
 import {getFirestore, Timestamp, type DocumentSnapshot} from "firebase-admin/firestore";
 import {onDocumentCreated, onDocumentWritten} from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
+import {beforeUserCreated} from "firebase-functions/v2/identity";
 import {HttpsError, onCall, type CallableRequest} from "firebase-functions/v2/https";
-import {drawRequest, requestActor, requireLocal, validId} from "./access";
+import {drawRequest, requestActor, validId} from "./access";
+import {callableOptions, deletionOptions, drawOptions, eventOptions, processEvent, requireWorkspace, scheduleOptions, workspaceRuntime} from "./runtime";
+import {reserveRequest, type requestPolicies} from "./request-quota";
+import {admitRegistration, prepareRegistration, registrationPolicy} from "./registration";
 import {finalize, listDrawGivers, listOwnGifts, notifyPaperChanges, participantPreferences, personalResult,
   revealAssignment, runReminders, validateDraw} from "./draw";
 import {deleteExchange as removeExchange} from "./exchange-deletion";
@@ -20,20 +24,47 @@ import {deliverNotice, notificationRuntime, resumePush} from "./push-delivery";
 
 initializeApp();
 
-export const managePlatform = onCall({region: "us-central1"}, (request) => safe(async () =>
-  platformAction(getFirestore(), await activeActor(request), request.data)));
+function registrationRuntime() {
+  const mode = requireWorkspace();
+  return mode === "production" || (process.env.GCLOUD_PROJECT === "demo-toco-reglas" &&
+    process.env.FIRESTORE_EMULATOR_HOST === "127.0.0.1:18080" && process.env.TOCO_TEST_REGISTRATION === "true");
+}
 
-export const manageResources = onCall({region: "us-central1"}, (request) => safe(async () =>
-  resourceAction(getFirestore(), await activeActor(request), request.data)));
+export const authorizeRegistration = onCall(callableOptions, request => safe(async () => {
+  if (!registrationRuntime()) throw new HttpsError("failed-precondition", "El registro privado no está habilitado en este entorno.");
+  const {code, email} = dataObject(request.data);
+  return prepareRegistration(getFirestore(), code, email);
+}));
 
-export const manageInclusion = onCall({region: "us-central1"}, (request) => safe(async () => {
+export const admitNewAccount = beforeUserCreated({region: "us-central1", memory: "256MiB", cpu: 1,
+  minInstances: 0, maxInstances: 2, concurrency: 20, timeoutSeconds: 7}, async event => {
+  if (!registrationRuntime()) return;
+  if (!event.data) throw new HttpsError("failed-precondition", "Necesitas una invitación válida para registrarte.");
+  await safe(() => admitRegistration(getFirestore(), event.data!.uid, event.data!.email));
+});
+
+export const managePlatform = onCall(callableOptions, request => safe(async () => {
+  const actor = await limitedActor(request, "administrative");
+  const data = dataObject(request.data);
+  if (data.action === "registrationPolicy") return registrationPolicy(getFirestore(), actor.uid);
+  if (data.action === "updateRegistrationPolicy") return registrationPolicy(getFirestore(), actor.uid,
+    {maximum: data.maximum, open: data.open});
+  return platformAction(getFirestore(), actor, data);
+}));
+
+export const manageResources = onCall(callableOptions, (request) => safe(async () => {
+  const actor = await activeActor(request);
+  if (dataObject(request.data).action === "selection") await reserveRequest(getFirestore(), actor.uid, "participants");
+  return resourceAction(getFirestore(), actor, request.data);
+}));
+
+export const manageInclusion = onCall(callableOptions, (request) => safe(async () => {
   const actor = await activeActor(request);
   return updateInclusion(getFirestore(), actor, inclusionRequest(request.data));
 }));
 
-async function activeActor(request: CallableRequest<unknown>, notifications = false) {
-  if (notifications) notificationRuntime();
-  else requireLocal();
+export async function activeActor(request: CallableRequest<unknown>) {
+  requireWorkspace();
   const actor = requestActor(request);
   const token = request.rawRequest.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
   if (!token) throw new HttpsError("unauthenticated", "Inicia sesión para continuar.");
@@ -53,7 +84,13 @@ async function activeActor(request: CallableRequest<unknown>, notifications = fa
   return actor;
 }
 
-async function safe<T>(operation: () => Promise<T>): Promise<T> {
+async function limitedActor(request: CallableRequest<unknown>, limit: keyof typeof requestPolicies) {
+  const actor = await activeActor(request);
+  await reserveRequest(getFirestore(), actor.uid, limit);
+  return actor;
+}
+
+export async function safe<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (error) {
@@ -62,47 +99,47 @@ async function safe<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-export const finalizeDraw = onCall({region: "us-central1"}, (request) => safe(async () => {
-  const actor = await activeActor(request);
+export const finalizeDraw = onCall(drawOptions, (request) => safe(async () => {
+  const actor = await limitedActor(request, "draw");
   return finalize(getFirestore(), actor, drawRequest(request.data, "none"));
 }));
 
-export const getMyDrawResult = onCall({region: "us-central1"}, (request) => safe(async () => {
-  const actor = await activeActor(request);
+export const getMyDrawResult = onCall(callableOptions, (request) => safe(async () => {
+  const actor = await limitedActor(request, "personal");
   const location = drawRequest(request.data, "giver");
   return personalResult(getFirestore(), actor, location, location.giverId!, location.includeProfile);
 }));
 
-export const getMyDrawGifts = onCall({region: "us-central1"}, (request) => safe(async () => {
-  const actor = await activeActor(request);
+export const getMyDrawGifts = onCall(callableOptions, (request) => safe(async () => {
+  const actor = await limitedActor(request, "personal");
   return listOwnGifts(getFirestore(), actor, drawRequest(request.data, "none"));
 }));
 
-export const manageGroupAccess = onCall({region: "us-central1"}, (request) => safe(async () =>
+export const manageGroupAccess = onCall(callableOptions, (request) => safe(async () =>
   updateGroupAccess(getFirestore(), await activeActor(request), groupAccessRequest(request.data))));
 
-export const revealDraw = onCall({region: "us-central1"}, (request) => safe(async () => {
-  const actor = await activeActor(request);
+export const revealDraw = onCall(callableOptions, (request) => safe(async () => {
+  const actor = await limitedActor(request, "administrative");
   const location = drawRequest(request.data, "individual");
   return revealAssignment(getFirestore(), actor, location, location.giverId!);
 }));
-export const getDrawGivers = onCall({region: "us-central1"}, (request) => safe(async () =>
-  listDrawGivers(getFirestore(), await activeActor(request), drawRequest(request.data, "none"))));
+export const getDrawGivers = onCall(callableOptions, (request) => safe(async () =>
+  listDrawGivers(getFirestore(), await limitedActor(request, "administrative"), drawRequest(request.data, "none"))));
 
-export const checkDraw = onCall({region: "us-central1"}, (request) => safe(async () =>
-  validateDraw(getFirestore(), await activeActor(request), drawRequest(request.data, "none"))));
+export const checkDraw = onCall(drawOptions, (request) => safe(async () =>
+  validateDraw(getFirestore(), await limitedActor(request, "draw"), drawRequest(request.data, "none"))));
 
-export const getParticipantPreferences = onCall({region: "us-central1"}, (request) => safe(async () => {
-  const actor = await activeActor(request);
+export const getParticipantPreferences = onCall(callableOptions, (request) => safe(async () => {
+  const actor = await limitedActor(request, "administrative");
   const location = drawRequest(request.data, "individual");
   return participantPreferences(getFirestore(), actor, location, location.giverId!);
 }));
 
-export const deleteExchange = onCall({region: "us-central1", timeoutSeconds: 240}, (request) => safe(async () =>
-  removeExchange(getFirestore(), await activeActor(request), drawRequest(request.data, "none"))));
+export const deleteExchange = onCall(deletionOptions, (request) => safe(async () =>
+  removeExchange(getFirestore(), await limitedActor(request, "deletion"), drawRequest(request.data, "none"))));
 
-export const manageNotifications = onCall({region: "us-central1"}, request => safe(async () => {
-  const actor = await activeActor(request, true);
+export const manageNotifications = onCall(callableOptions, request => safe(async () => {
+  const actor = await activeActor(request);
   const db = getFirestore();
   const {action, ...data} = dataObject(request.data);
   switch (action) {
@@ -114,21 +151,19 @@ export const manageNotifications = onCall({region: "us-central1"}, request => sa
     case "open":
     case "acceptInvitation":
       if (!validId(data.id, 64)) throw new HttpsError("invalid-argument", "Notificación inválida.");
+      if (action === "open") await reserveRequest(db, actor.uid, "personal");
       return action === "open" ? openNotice(db, actor.uid, data.id) : acceptAccountInvitation(db, actor, data.id);
     default: throw new HttpsError("invalid-argument", "Operación de notificaciones desconocida.");
   }
 }));
 
-const firestoreEvent = {region: "us-central1", retry: true, timeoutSeconds: 120} as const;
-
-export const publishNotificationEvent = onDocumentCreated({...firestoreEvent, document: "notificationEvents/{id}"}, async event => {
-  notificationRuntime();
+export const publishNotificationEvent = onDocumentCreated({...eventOptions, document: "notificationEvents/{id}"}, event => processEvent(event.time, async () => {
   if (event.data) await fanoutActivity(getFirestore(), event.data.ref);
-});
+}));
 
-export const deliverAndroidNotification = onDocumentCreated({...firestoreEvent, document: "users/{uid}/notifications/{id}"}, async event => {
+export const deliverAndroidNotification = onDocumentCreated({...eventOptions, document: "users/{uid}/notifications/{id}"}, event => processEvent(event.time, async () => {
   await deliverNotice(getFirestore(), event.params.uid, event.params.id);
-});
+}));
 
 function giftChangeTime(snapshot: DocumentSnapshot | undefined, eventTime: string) {
   return snapshot?.updateTime ?? Timestamp.fromDate(new Date(eventTime));
@@ -138,40 +173,35 @@ function basicGiftChange(before?: DocumentSnapshot, after?: DocumentSnapshot) {
   return before?.exists && after?.exists && (before.get("displayName") !== after.get("displayName") || before.get("age") !== after.get("age"));
 }
 
-export const onPersonalGiftChanged = onDocumentWritten({...firestoreEvent, document: "users/{uid}/personal/gifts"}, async event => {
-  notificationRuntime();
+export const onPersonalGiftChanged = onDocumentWritten({...eventOptions, document: "users/{uid}/personal/gifts"}, event => processEvent(event.time, async () => {
   await notifyPaperChanges(getFirestore(), {recipientId: `account_${event.params.uid}`, at: giftChangeTime(event.data?.after, event.time)});
-});
+}));
 
-export const onDependentGiftChanged = onDocumentWritten({...firestoreEvent,
-  document: "users/{uid}/dependents/{dependentId}/personal/gifts"}, async event => {
-  notificationRuntime();
+export const onDependentGiftChanged = onDocumentWritten({...eventOptions,
+  document: "users/{uid}/dependents/{dependentId}/personal/gifts"}, event => processEvent(event.time, async () => {
   await notifyPaperChanges(getFirestore(), {recipientId: `linked_${event.params.uid}_${event.params.dependentId}`,
     at: giftChangeTime(event.data?.after, event.time)});
-});
+}));
 
-export const onAccountNameChanged = onDocumentWritten({...firestoreEvent, document: "users/{uid}"}, async event => {
-  notificationRuntime();
+export const onAccountNameChanged = onDocumentWritten({...eventOptions, document: "users/{uid}"}, event => processEvent(event.time, async () => {
   if (!basicGiftChange(event.data?.before, event.data?.after)) return;
   await notifyPaperChanges(getFirestore(), {recipientId: `account_${event.params.uid}`, at: giftChangeTime(event.data?.after, event.time)});
-});
+}));
 
-export const onDependentDetailsChanged = onDocumentWritten({...firestoreEvent, document: "users/{uid}/dependents/{dependentId}"}, async event => {
-  notificationRuntime();
+export const onDependentDetailsChanged = onDocumentWritten({...eventOptions, document: "users/{uid}/dependents/{dependentId}"}, event => processEvent(event.time, async () => {
   if (!basicGiftChange(event.data?.before, event.data?.after)) return;
   await notifyPaperChanges(getFirestore(), {recipientId: `linked_${event.params.uid}_${event.params.dependentId}`,
     at: giftChangeTime(event.data?.after, event.time)});
-});
+}));
 
-export const onExchangeGiftChanged = onDocumentWritten({...firestoreEvent,
-  document: "groups/{groupId}/exchanges/{exchangeId}/participants/{participantId}/private/preferences"}, async event => {
-  notificationRuntime();
+export const onExchangeGiftChanged = onDocumentWritten({...eventOptions,
+  document: "groups/{groupId}/exchanges/{exchangeId}/participants/{participantId}/private/preferences"}, event => processEvent(event.time, async () => {
   const {groupId, exchangeId, participantId} = event.params;
   await notifyPaperChanges(getFirestore(), {recipientId: participantId, location: {groupId, exchangeId},
     at: giftChangeTime(event.data?.after, event.time)});
-});
+}));
 
-async function notificationTick(now: Date, includeReminders = true) {
+export async function notificationTick(now: Date, includeReminders = true) {
   const db = getFirestore();
   const timestamp = Timestamp.fromDate(now);
   const reminders = includeReminders ? await runReminders(db, now) : 0;
@@ -180,28 +210,10 @@ async function notificationTick(now: Date, includeReminders = true) {
   return {reminders, activities, queued};
 }
 
-export const runNotificationSchedule = onSchedule({region: "us-central1", schedule: "0 * * * *", timeZone: "America/Mexico_City",
-  timeoutSeconds: 300}, async event => {
-  if (notificationRuntime() !== "live") return;
+export const runNotificationSchedule = onSchedule({...scheduleOptions, schedule: "0 * * * *", timeZone: "America/Mexico_City",
+  retryCount: 0}, async event => {
+  if (workspaceRuntime() !== "production") return;
   const now = new Date();
   const slot = Math.floor(Date.parse(event.scheduleTime) / 3_600_000);
   await notificationTick(now, slot === Math.floor(now.getTime() / 3_600_000));
 });
-
-export const testNotificationClock = onCall({region: "us-central1", timeoutSeconds: 120}, request => safe(async () => {
-  requireLocal();
-  if (process.env.GCLOUD_PROJECT !== "demo-toco-reglas" ||
-      process.env.FIRESTORE_EMULATOR_HOST !== "127.0.0.1:18080" ||
-      process.env.FIREBASE_AUTH_EMULATOR_HOST !== "127.0.0.1:19099") {
-    throw new HttpsError("failed-precondition", "El reloj de pruebas requiere los emuladores aislados.");
-  }
-  const actor = await activeActor(request);
-  if ((await getFirestore().collection("platformAdmins").doc(actor.uid).get()).get("active") !== true) {
-    throw new HttpsError("permission-denied", "No puedes ejecutar las pruebas de recordatorios.");
-  }
-  const {now} = dataObject(request.data);
-  if (typeof now !== "number" || !Number.isSafeInteger(now) || now < Date.UTC(2000, 0, 1) || now >= Date.UTC(2200, 0, 1)) {
-    throw new HttpsError("invalid-argument", "Fecha de prueba inválida.");
-  }
-  return notificationTick(new Date(now));
-}));

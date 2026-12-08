@@ -134,7 +134,10 @@ class AuthFlow extends StatelessWidget {
         ],
       ),
       AuthStage.signedOut => _beforeVerification(
-        _SignedOutFlow(controller: controller),
+        _SignedOutFlow(
+          controller: controller,
+          pendingInvitation: pendingInvitation,
+        ),
       ),
       AuthStage.verification => _beforeVerification(
         VerifyEmailPage(controller: controller),
@@ -147,9 +150,13 @@ class AuthFlow extends StatelessWidget {
 enum _PublicPage { signIn, register, reset }
 
 class _SignedOutFlow extends StatefulWidget {
-  const _SignedOutFlow({required this.controller});
+  const _SignedOutFlow({
+    required this.controller,
+    required this.pendingInvitation,
+  });
 
   final AuthController controller;
+  final PendingInvitationController pendingInvitation;
 
   @override
   State<_SignedOutFlow> createState() => _SignedOutFlowState();
@@ -172,6 +179,7 @@ class _SignedOutFlowState extends State<_SignedOutFlow> {
     ),
     _PublicPage.register => RegisterPage(
       controller: widget.controller,
+      pendingInvitation: widget.pendingInvitation,
       onBack: () => _show(_PublicPage.signIn),
     ),
     _PublicPage.reset => ResetPasswordPage(

@@ -277,6 +277,51 @@ test('grupos y membresías atómicas con aislamiento y roles por grupo', async (
   await expectStatus(read(guest, `groups/${b}`), 200);
 });
 
+test('la reserva del registro solo permite canje al UID admitido y sus documentos quedan privados', async () => {
+  const [owner, invited, outsider] = await Promise.all([user(true), user(true), user(true)]);
+  const group = groupKey(), code = inviteKey();
+  const claim = `registrationClaims/${code}`;
+  await expectStatus(seedGroup(owner, group), 200);
+  await expectStatus(issue(owner, group, code), 200);
+  await expectStatus(batch(trusted, setDocument(claim, {uid:text(invited.uid)})), 200);
+  for (const actor of [owner, invited, outsider]) {
+    await expectStatus(read(actor, claim), 403);
+    await expectStatus(batch(actor, setDocument(claim, {uid:text(actor.uid)})), 403);
+    await expectStatus(batch(actor, setDocument('platformSettings/registration', {maximum:{integerValue:'1000'}})), 403);
+    await expectStatus(read(actor, 'registrationTickets'), 403);
+    await expectStatus(read(actor, 'requestQuotas'), 403);
+  }
+  await expectStatus(redeem(outsider, group, code), 403);
+  await expectStatus(redeem(invited, group, code), 200);
+  assert.equal((await expectStatus(read(owner, codePath(code)), 200)).fields.status.stringValue,'used');
+});
+
+test('las ventanas de Inicio e historial limitan resultados y conservan el aislamiento', async () => {
+  const [owner, other] = await Promise.all([user(true), user(true)]);
+  const group = groupKey();
+  await expectStatus(seedGroup(owner, group),200);
+  const day = Date.UTC(2026, 11, 24);
+  const writes = Array.from({length:19}, (_, i)=>setDocument(`groups/${group}/exchanges/exchange${i}`, {
+    name:text(`Intercambio ${i}`), description:text(''), creatorUid:text(owner.uid),
+    date:timestamp(new Date(day + (i-13)*86400000)), status:text(i===13?'canceled':'draft'),
+  },['createdAt','updatedAt']));
+  await expectStatus(batch(trusted,...writes),200);
+  const inStatus = states => ({fieldFilter:{field:{fieldPath:'status'},op:'IN',value:{arrayValue:{values:states.map(text)}}}});
+  const query = (actor, direction, limit, fields) => request(`${documents}/groups/${group}:runQuery`,{
+    method:'POST', token:actor.token, data:{structuredQuery:{from:[{collectionId:'exchanges'}],
+      where:{compositeFilter:{op:'AND',filters:fields}},orderBy:[{field:{fieldPath:'date'},direction}],limit}},
+  });
+  const upcoming = [inStatus(['draft','open','closed','drawn','finished']),
+    {fieldFilter:{field:{fieldPath:'date'},op:'GREATER_THAN_OR_EQUAL',value:timestamp(new Date(day))}}];
+  const first = await expectStatus(query(owner,'ASCENDING',3,upcoming),200);
+  assert.deepEqual(first.map(row=>row.document.fields.name.stringValue),['Intercambio 14','Intercambio 15','Intercambio 16']);
+  await expectStatus(query(other,'ASCENDING',3,upcoming),403);
+  const history = [inStatus(['draft','open','closed','drawn','finished','canceled']),
+    {fieldFilter:{field:{fieldPath:'date'},op:'GREATER_THAN_OR_EQUAL',value:timestamp(new Date(0))}}];
+  assert.equal((await expectStatus(query(owner,'DESCENDING',13,history),200)).length,13);
+  assert.equal((await expectStatus(query(owner,'DESCENDING',25,history),200)).length,19);
+});
+
 test('el código es puntual y solo se consume una vez con una membresía nueva', async () => {
   const [owner, first, second, unverified] = await Promise.all([
     user(true), user(true), user(true), user(false),

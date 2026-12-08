@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/services/shared_subscription.dart';
+
 import '../../app/app_config.dart';
 import '../../app/theme/toco_theme.dart';
 import '../../shared/widgets/toco_feedback.dart';
@@ -72,6 +74,10 @@ class _DashboardPageState extends State<DashboardPage> {
   ];
   int _selected = 0;
   StreamSubscription<Object?>? _dependentChanges;
+  Timer? _midnight;
+  late final _inbox = _sharedInbox();
+  Stream<ExchangePage<UpcomingExchange>>? _history;
+  int _historySize = exchangePageSize;
   final _roles = <String, Stream<GroupRole?>>{};
   final _paperLists = <(String, String), Future<List<DrawGiver>>>{};
   late Future<(List<FamilyGroup>, List<UpcomingExchange>)>? _data = _load();
@@ -85,6 +91,23 @@ class _DashboardPageState extends State<DashboardPage> {
     _ => null,
   };
 
+  PagedExchangeWorkspace? get _paged => switch (widget.repository) {
+    final PagedExchangeWorkspace repository => repository,
+    _ => null,
+  };
+
+  Stream<NotificationInbox>? _sharedInbox() {
+    final uid = widget.controller.user?.uid;
+    final repository = widget.repository?.inclusion;
+    if (uid == null || repository == null) return null;
+    return shareLatest(() => repository.watchInbox(uid));
+  }
+
+  void _loadHistory() {
+    final uid = widget.controller.user?.uid;
+    if (uid != null) _history = _paged?.watchExchangeHistory(uid, _historySize);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -97,6 +120,12 @@ class _DashboardPageState extends State<DashboardPage> {
     final uid = widget.controller.user?.uid;
     final live = _live;
     if (uid == null || live == null) return;
+    _midnight?.cancel();
+    if (_paged != null) {
+      final now = DateTime.now();
+      final tomorrow = DateTime(now.year, now.month, now.day + 1);
+      _midnight = Timer(tomorrow.difference(now), _refresh);
+    }
     _subscription = live
         .watchOverview(uid)
         .listen(
@@ -131,6 +160,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   void dispose() {
+    _midnight?.cancel();
     _androidPush?.removeListener(_checkPushOpen);
     unawaited(_subscription?.cancel());
     unawaited(_dependentChanges?.cancel());
@@ -163,6 +193,15 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   void _refresh() {
+    if (_paged != null && _selected != 0) {
+      if (_selected == 1) {
+        setState(() {
+          _paperLists.clear();
+          _loadHistory();
+        });
+      }
+      return;
+    }
     if (_live != null) {
       unawaited(_subscription?.cancel());
       setState(_paperLists.clear);
@@ -185,6 +224,16 @@ class _DashboardPageState extends State<DashboardPage> {
       _selected = index;
       if (index == 1) _paperLists.clear();
     });
+    if (_paged != null) {
+      if (index == 0) {
+        _listen();
+      } else {
+        _midnight?.cancel();
+        unawaited(_subscription?.cancel());
+        _subscription = null;
+        if (index == 1) _loadHistory();
+      }
+    }
     final uid = widget.controller.user?.uid;
     final profiles = switch (widget.repository?.dependents) {
       final LiveDependentsRepository repository => repository,
@@ -241,6 +290,7 @@ class _DashboardPageState extends State<DashboardPage> {
         builder: (_) => NotificationsPage(
           repository: inclusion,
           uid: uid,
+          inbox: _inbox,
           onRequest: _openInboxItem,
           onPending: _openRequests,
           onGroup: _openNoticeGroup,
@@ -530,6 +580,7 @@ class _DashboardPageState extends State<DashboardPage> {
                     key: ValueKey(uid),
                     repository: inbox,
                     uid: uid,
+                    inbox: _inbox,
                     onPressed: _openNotifications,
                   ),
               WorkspaceMenu<_DashboardAction>(
@@ -781,8 +832,9 @@ class _DashboardPageState extends State<DashboardPage> {
   );
 
   Widget _exchangeList(
-    AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> snapshot,
-  ) {
+    AsyncSnapshot<(List<FamilyGroup>, List<UpcomingExchange>)> snapshot, {
+    bool hasMore = false,
+  }) {
     final notice = _dataNotice(snapshot);
     return WorkspaceContent(
       children: [
@@ -798,6 +850,14 @@ class _DashboardPageState extends State<DashboardPage> {
                   'Los intercambios aparecen cuando se crean en tus grupos.',
             ),
           for (final item in snapshot.data!.$2) _exchangeEntry(item),
+          if (hasMore)
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _historySize += exchangePageSize;
+                _loadHistory();
+              }),
+              child: const Text('Cargar más intercambios'),
+            ),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: _refreshButton(),
@@ -856,6 +916,28 @@ class _DashboardPageState extends State<DashboardPage> {
           repository: widget.repository?.personalProfiles,
           platform: _platform,
           androidPush: _androidPush,
+        ),
+      );
+    }
+
+    if (_selected == 1 && _paged != null) {
+      return StreamBuilder<ExchangePage<UpcomingExchange>>(
+        stream: _history,
+        builder: (_, snapshot) => _exchangeList(
+          snapshot.hasError
+              ? AsyncSnapshot.withError(
+                  snapshot.connectionState,
+                  snapshot.error!,
+                )
+              : snapshot.hasData
+              ? AsyncSnapshot.withData(snapshot.connectionState, (
+                  const [],
+                  snapshot.data!.items,
+                ))
+              : const AsyncSnapshot.waiting(),
+          hasMore:
+              snapshot.connectionState == ConnectionState.active &&
+              (snapshot.data?.hasMore ?? false),
         ),
       );
     }

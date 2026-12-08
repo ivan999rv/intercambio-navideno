@@ -21,6 +21,14 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "exchanges",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "date", "order": "ASCENDING" }
       ]
     },
@@ -61,6 +69,9 @@
     { "collectionGroup": "pushDeliveries", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "paperNoticeWindows", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "accountInvitations", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
-    { "collectionGroup": "accountInviteSlots", "fieldPath": "expiresAt", "ttl": true, "indexes": [] }
+    { "collectionGroup": "accountInviteSlots", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "requestQuotas", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "registrationTickets", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "registrationHolds", "fieldPath": "expiresAt", "ttl": true, "indexes": [] }
   ]
 }

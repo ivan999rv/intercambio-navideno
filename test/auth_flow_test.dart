@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intercambio_navideno/app/toco_app.dart';
 import 'package:intercambio_navideno/features/auth/controllers/auth_controller.dart';
+import 'package:intercambio_navideno/features/auth/models/auth_failure.dart';
 import 'package:intercambio_navideno/features/auth/models/user_profile.dart';
 import 'package:intercambio_navideno/features/auth/repositories/profile_repository.dart';
 import 'package:intercambio_navideno/features/auth/screens/sign_in_page.dart';
@@ -40,6 +41,7 @@ Future<void> _show(
   WidgetTester tester,
   FakeAuthRepository auth, {
   _Profiles? profiles,
+  Future<void> Function(String, String)? authorizeRegistration,
 }) async {
   tester.platformDispatcher.accessibilityFeaturesTestValue =
       const FakeAccessibilityFeatures(disableAnimations: true);
@@ -47,13 +49,55 @@ Future<void> _show(
   await tester.pumpWidget(
     TocoApp(
       initialize: () async {},
-      createSession: () => AuthController(auth, profiles),
+      createSession: () =>
+          AuthController(auth, profiles, authorizeRegistration),
     ),
   );
   await tester.pumpAndSettle();
 }
 
 void main() {
+  testWidgets(
+    'el registro privado valida el código antes de enviar la solicitud a Auth',
+    (tester) async {
+      final auth = FakeAuthRepository();
+      var rejected = true;
+      final calls = <(String, String)>[];
+      await _show(
+        tester,
+        auth,
+        authorizeRegistration: (code, email) async {
+          calls.add((code, email));
+          if (rejected) {
+            throw const AuthFailure('Esta invitación fue revocada.');
+          }
+        },
+      );
+      await _tap(tester, '¿No tienes cuenta? Regístrate');
+      await _type(tester, 1, 'Ana Torres');
+      await _type(tester, 2, 'ana@example.test');
+      await _type(tester, 3, 'clave-ficticia');
+      await _type(tester, 4, 'clave-ficticia');
+      await _tap(tester, 'Crear cuenta');
+      expect(calls, isEmpty);
+      expect(auth.registrationRequests, 0);
+      await _type(tester, 0, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+      await _tap(tester, 'Crear cuenta');
+      await tester.pumpAndSettle();
+      expect(find.text('Esta invitación fue revocada.'), findsOneWidget);
+      expect(auth.registrationRequests, 0);
+      rejected = false;
+      await _tap(tester, 'Validar invitación para Google');
+      await tester.pumpAndSettle();
+      expect(auth.googleRequests, 0);
+      await _tap(tester, 'Continuar con Google');
+      expect(auth.googleRequests, 1);
+      await _tap(tester, 'Crear cuenta');
+      await tester.pumpAndSettle();
+      expect(auth.registrationRequests, 1);
+    },
+  );
+
   test('validadores comprueban nombre, correo y contraseñas', () {
     expect(AuthValidators.name('  '), isNotNull);
     expect(AuthValidators.name('Ana Torres'), isNull);

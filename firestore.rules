@@ -548,7 +548,9 @@ service cloud.firestore {
 
     function atomicRedemption(groupId, code, uid) {
       let index = getAfter(indexPath(groupId, uid)).data;
+      let registration = /databases/$(database)/documents/registrationClaims/$(code);
       return resource.data.expiresAt > request.time &&
+        (!exists(registration) || get(registration).data.uid == uid) &&
         !exists(memberPath(groupId, uid)) &&
         memberCreated(groupId, uid, 'member') && index.inviteCode == code &&
         index.joinedAt == request.time && usedBy(groupId, code, uid);

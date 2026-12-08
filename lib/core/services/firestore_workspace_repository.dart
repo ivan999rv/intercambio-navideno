@@ -25,7 +25,8 @@ class FirestoreWorkspaceRepository
         LiveWorkspaceRepository,
         PlatformWorkspace,
         NotificationWorkspace,
-        PushWorkspace {
+        PushWorkspace,
+        PagedExchangeWorkspace {
   const FirestoreWorkspaceRepository(
     this._db,
     this._functions,
@@ -503,20 +504,63 @@ class FirestoreWorkspaceRepository
   Stream<List<GiftExchange>> watchExchanges(String groupId) =>
       _watchExchanges(groupId);
 
+  static const _upcomingStatuses = [
+    'draft',
+    'open',
+    'closed',
+    'drawn',
+    'finished',
+  ];
+
   Stream<List<GiftExchange>> _watchExchanges(
     String groupId, {
     bool includePendingDeletions = false,
-  }) => _exchanges(groupId)
-      .orderBy('date')
-      .snapshots()
-      .map(
-        (snapshot) => snapshot.docs
-            .where(
-              (doc) => includePendingDeletions || doc['status'] != 'deleting',
-            )
-            .map(_exchange)
-            .toList(),
-      );
+    DateTime? from,
+    int limit = exchangePageSize + 1,
+  }) {
+    final collection = _exchanges(groupId);
+    final query = from != null
+        ? collection
+              .where('status', whereIn: _upcomingStatuses)
+              .where(
+                'date',
+                isGreaterThanOrEqualTo: Timestamp.fromDate(
+                  GiftExchange.calendarDay(from),
+                ),
+              )
+        : collection.where(
+            'status',
+            whereIn: [
+              ..._upcomingStatuses,
+              'canceled',
+              if (includePendingDeletions) 'deleting',
+            ],
+          );
+    return query
+        .orderBy('date', descending: from == null)
+        .limit(limit)
+        .snapshots(includeMetadataChanges: true)
+        .where((snapshot) => !snapshot.metadata.isFromCache)
+        .map((snapshot) => snapshot.docs.map(_exchange).toList());
+  }
+
+  @override
+  Stream<ExchangePage<GiftExchange>> watchGroupExchanges(
+    String groupId,
+    int visible,
+  ) => _watchExchanges(
+    groupId,
+    limit: visible + 1,
+  ).map((rows) => ExchangePage.window(rows, visible));
+
+  @override
+  Stream<ExchangePage<UpcomingExchange>> watchExchangeHistory(
+    String uid,
+    int visible,
+  ) => _watchAccountExchanges(
+    uid,
+    history: visible,
+  ).map((result) => ExchangePage.window(result.$2, visible));
 
   @override
   Stream<GiftExchange> watchExchange(String groupId, String exchangeId) =>
@@ -530,11 +574,18 @@ class FirestoreWorkspaceRepository
   @override
   Stream<(List<FamilyGroup>, List<UpcomingExchange>)> watchOverview(
     String uid,
-  ) => Stream.multi((sink) {
+  ) => _watchAccountExchanges(uid);
+
+  Stream<(List<FamilyGroup>, List<UpcomingExchange>)> _watchAccountExchanges(
+    String uid, {
+    int? history,
+  }) => Stream.multi((sink) {
     final groupData = <String, FamilyGroup>{};
     final exchanges = <String, List<GiftExchange>>{};
-    final managers = <String, bool>{};
     final listeners = <String, List<StreamSubscription<Object?>>>{};
+    final exchangeListeners =
+        <String, StreamSubscription<List<GiftExchange>>>{};
+    final from = history == null ? DateTime.now() : null;
 
     void emit() {
       if (!listeners.keys.every(
@@ -544,14 +595,18 @@ class FirestoreWorkspaceRepository
       }
       final groups = groupData.values.toList()
         ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-      final items = [
-        for (final group in groups)
-          for (final exchange in exchanges[group.id]!)
-            if (exchange.status != ExchangeStatus.deleting ||
-                managers[group.id] == true)
-              UpcomingExchange(group.id, group.name, exchange),
-      ]..sort((a, b) => a.exchange.date.compareTo(b.exchange.date));
-      sink.add((groups, items));
+      final items =
+          [
+            for (final group in groups)
+              for (final exchange in exchanges[group.id]!)
+                UpcomingExchange(group.id, group.name, exchange),
+          ]..sort((a, b) {
+            final date = a.exchange.date.compareTo(b.exchange.date);
+            if (date != 0) return history == null ? date : -date;
+            final group = a.groupId.compareTo(b.groupId);
+            return group != 0 ? group : b.exchange.id.compareTo(a.exchange.id);
+          });
+      sink.add((groups, history == null ? items.take(3).toList() : items));
     }
 
     void clear(String id) {
@@ -561,50 +616,88 @@ class FirestoreWorkspaceRepository
       }
       groupData.remove(id);
       exchanges.remove(id);
-      managers.remove(id);
+      unawaited(exchangeListeners.remove(id)?.cancel());
     }
 
-    final memberships = _memberships(uid).snapshots().listen((snapshot) {
-      final ids = snapshot.docs.map((doc) => doc.id).toSet();
-      for (final id in listeners.keys.toSet().difference(ids)) {
-        clear(id);
-      }
-      for (final id in ids.difference(listeners.keys.toSet())) {
-        void handleError(Object error, StackTrace stack) {
-          if (error is FirebaseException && error.code == 'permission-denied') {
+    final memberships = _memberships(uid)
+        .snapshots(includeMetadataChanges: true)
+        .where((snapshot) => !snapshot.metadata.isFromCache)
+        .listen((snapshot) {
+          final ids = snapshot.docs.map((doc) => doc.id).toSet();
+          for (final id in listeners.keys.toSet().difference(ids)) {
             clear(id);
-            emit();
-          } else {
-            sink.addError(error, stack);
           }
-        }
-
-        listeners[id] = [
-          _groups.doc(id).snapshots().listen((doc) {
-            if (doc.exists) {
-              groupData[id] = _group(doc);
-              emit();
-            }
-          }, onError: handleError),
-          _groups
-              .doc(id)
-              .collection('members')
-              .doc(uid)
-              .snapshots(includeMetadataChanges: true)
-              .listen((doc) {
-                managers[id] =
-                    !doc.metadata.isFromCache &&
-                    ['owner', 'admin'].contains(doc.data()?['role']);
+          for (final id in ids.difference(listeners.keys.toSet())) {
+            void handleError(Object error, StackTrace stack) {
+              if (error is FirebaseException &&
+                  error.code == 'permission-denied') {
+                clear(id);
                 emit();
-              }, onError: handleError),
-          _watchExchanges(id, includePendingDeletions: true).listen((items) {
-            exchanges[id] = items;
-            emit();
-          }, onError: handleError),
-        ];
-      }
-      emit();
-    }, onError: sink.addError);
+              } else {
+                sink.addError(error, stack);
+              }
+            }
+
+            bool? previousManager;
+            void openExchanges(bool manager) {
+              if (manager == previousManager || !listeners.containsKey(id)) {
+                return;
+              }
+              previousManager = manager;
+              unawaited(exchangeListeners[id]?.cancel());
+              // Clear pending-deletion rows immediately when administration is revoked.
+              final rows = exchanges[id];
+              if (!manager && rows != null) {
+                exchanges[id] = rows
+                    .where((row) => row.status != ExchangeStatus.deleting)
+                    .toList();
+                emit();
+              }
+              exchangeListeners[id] =
+                  _watchExchanges(
+                    id,
+                    includePendingDeletions: manager,
+                    from: from,
+                    limit: history == null ? 3 : history + 1,
+                  ).listen((items) {
+                    exchanges[id] = items;
+                    emit();
+                  }, onError: handleError);
+            }
+
+            listeners[id] = [
+              _groups
+                  .doc(id)
+                  .snapshots(includeMetadataChanges: true)
+                  .where((doc) => !doc.metadata.isFromCache)
+                  .listen((doc) {
+                    if (doc.exists) {
+                      groupData[id] = _group(doc);
+                      emit();
+                    }
+                  }, onError: handleError),
+              if (history != null)
+                _groups
+                    .doc(id)
+                    .collection('members')
+                    .doc(uid)
+                    .snapshots(includeMetadataChanges: true)
+                    .where((doc) => !doc.metadata.isFromCache)
+                    .listen((doc) {
+                      if (doc.exists) {
+                        openExchanges(
+                          ['owner', 'admin'].contains(doc.data()?['role']),
+                        );
+                      } else {
+                        clear(id);
+                        emit();
+                      }
+                    }, onError: handleError),
+            ];
+            if (history == null) openExchanges(false);
+          }
+          emit();
+        }, onError: sink.addError);
     sink.onCancel = () async {
       await memberships.cancel();
       for (final id in listeners.keys.toList()) {
@@ -642,7 +735,6 @@ class FirestoreWorkspaceRepository
       group.snapshots(),
       group.collection('members').snapshots(),
       group.collection('linkedParticipants').snapshots(),
-      watchExchanges(groupId),
     ]);
   }
 

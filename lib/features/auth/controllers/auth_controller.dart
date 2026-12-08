@@ -11,12 +11,18 @@ import '../repositories/profile_repository.dart';
 enum AuthStage { restoring, signedOut, verification, signedIn, sessionError }
 
 class AuthController extends ChangeNotifier {
-  AuthController(this._auth, [this._profiles]) {
+  AuthController(this._auth, [this._profiles, this._authorizeRegistration]) {
     unawaited(restoreSession());
   }
 
   final AuthRepository _auth;
   final ProfileRepository? _profiles;
+  final Future<void> Function(String code, String email)?
+  _authorizeRegistration;
+  bool get requiresInvitation => _authorizeRegistration != null;
+  Future<bool> prepareRegistration(String code, String email) => _run(() async {
+    await _authorizeRegistration?.call(code, email.trim());
+  });
   StreamSubscription<AuthUser?>? _subscription;
   Timer? _resendTimer;
   AuthUser? _user;

@@ -53,6 +53,16 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
     widget.user.uid,
   );
   StreamSubscription<void>? _updates;
+  int _historySize = exchangePageSize;
+  late Stream<ExchangePage<GiftExchange>>? _history = _page();
+
+  Stream<ExchangePage<GiftExchange>>? _page() => switch (widget.repository) {
+    final PagedExchangeWorkspace repository => repository.watchGroupExchanges(
+      widget.groupId,
+      _historySize,
+    ),
+    _ => null,
+  };
 
   @override
   void initState() {
@@ -75,7 +85,12 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
       widget.groupId,
       widget.user.uid,
     );
-    return (detail, await widget.repository.listExchanges(widget.groupId));
+    return (
+      detail,
+      widget.repository is PagedExchangeWorkspace
+          ? const <GiftExchange>[]
+          : await widget.repository.listExchanges(widget.groupId),
+    );
   }
 
   Future<AsyncSnapshot<List<LinkedParticipant>>> _loadDirectory() async {
@@ -420,8 +435,9 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
   List<Widget> _body(
     GroupDetails detail,
     List<GiftExchange> exchanges,
-    AsyncSnapshot<List<LinkedParticipant>> directory,
-  ) {
+    AsyncSnapshot<List<LinkedParticipant>> directory, {
+    Widget? historyControl,
+  }) {
     final role = detail.role;
     final members = {for (final member in detail.members) member.uid: member};
     final linked = {
@@ -462,7 +478,7 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
         memberAction: (member) => _memberAction(member, role),
       ),
       const TocoSectionTitle('Intercambios'),
-      if (exchanges.isEmpty)
+      if (exchanges.isEmpty && historyControl == null)
         WorkspaceCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -493,6 +509,7 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
             onOpen: busy ? null : () => _openExchange(exchange),
           ),
       ],
+      ?historyControl,
       if (role != GroupRole.owner)
         Align(
           alignment: AlignmentDirectional.centerStart,
@@ -531,14 +548,43 @@ class _GroupDetailsPageState extends State<GroupDetailsPage>
             else
               FutureBuilder<AsyncSnapshot<List<LinkedParticipant>>>(
                 future: _directory,
-                builder: (_, directory) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: _body(
-                    snapshot.data!.$1,
-                    snapshot.data!.$2,
-                    directory.data ?? const AsyncSnapshot.waiting(),
-                  ),
-                ),
+                builder: (_, directory) {
+                  Widget contents(
+                    List<GiftExchange> exchanges, [
+                    Widget? control,
+                  ]) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: _body(
+                      snapshot.data!.$1,
+                      exchanges,
+                      directory.data ?? const AsyncSnapshot.waiting(),
+                      historyControl: control,
+                    ),
+                  );
+                  if (_history == null) return contents(snapshot.data!.$2);
+                  return StreamBuilder<ExchangePage<GiftExchange>>(
+                    stream: _history,
+                    builder: (_, history) => contents(
+                      history.data?.items ?? const [],
+                      history.hasError
+                          ? WorkspaceNotice(
+                              message: workspaceMessage(history.error!),
+                              onRetry: () => setState(() => _history = _page()),
+                            )
+                          : history.connectionState == ConnectionState.waiting
+                          ? const WorkspaceNotice(busy: true)
+                          : history.data?.hasMore == true
+                          ? OutlinedButton(
+                              onPressed: () => setState(() {
+                                _historySize += exchangePageSize;
+                                _history = _page();
+                              }),
+                              child: const Text('Cargar más intercambios'),
+                            )
+                          : null,
+                    ),
+                  );
+                },
               ),
           ],
         ),

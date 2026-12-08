@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/toco_theme.dart';
+import '../../invitations/models/group_invitation.dart';
+import '../../invitations/services/pending_invitation.dart';
 import '../controllers/auth_controller.dart';
 import '../validators/auth_validators.dart';
 import '../widgets/auth_fields.dart';
@@ -12,11 +14,13 @@ class RegisterPage extends StatefulWidget {
   const RegisterPage({
     required this.controller,
     required this.onBack,
+    this.pendingInvitation,
     super.key,
   });
 
   final AuthController controller;
   final VoidCallback onBack;
+  final PendingInvitationController? pendingInvitation;
 
   @override
   State<RegisterPage> createState() => _RegisterPageState();
@@ -28,11 +32,43 @@ class _RegisterPageState extends State<RegisterPage> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _confirmation = TextEditingController();
+  late final _invitation = TextEditingController(
+    text: widget.pendingInvitation?.value?.code,
+  );
+  String? _invitationError;
+  (String, String)? _google;
 
-  void _submit() {
+  Future<void> _submit() async {
     if (widget.controller.busy || !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    widget.controller.register(_name.text, _email.text, _password.text);
+    final name = _name.text, email = _email.text, password = _password.text;
+    if (widget.controller.requiresInvitation && !await _verify(email)) return;
+    if (mounted) await widget.controller.register(name, email, password);
+  }
+
+  Future<bool> _verify(String email) async {
+    final code = InvitationCode.normalize(_invitation.text);
+    final error = AuthValidators.email(email);
+    setState(
+      () => _invitationError = code == null
+          ? 'Introduce un código de invitación válido.'
+          : error,
+    );
+    if (code == null || error != null) return false;
+    final valid = await widget.controller.prepareRegistration(code, email);
+    if (valid && mounted) await widget.pendingInvitation?.captureCode(code);
+    return valid;
+  }
+
+  Future<void> _prepareGoogle() async {
+    final email = _email.text.trim();
+    final code = _invitation.text;
+    if (await _verify(email) &&
+        mounted &&
+        email == _email.text.trim() &&
+        code == _invitation.text) {
+      setState(() => _google = (email, code));
+    }
   }
 
   @override
@@ -41,6 +77,7 @@ class _RegisterPageState extends State<RegisterPage> {
     _email.dispose();
     _password.dispose();
     _confirmation.dispose();
+    _invitation.dispose();
     super.dispose();
   }
 
@@ -48,6 +85,7 @@ class _RegisterPageState extends State<RegisterPage> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final busy = controller.busy;
+    final prepared = _google == (_email.text.trim(), _invitation.text);
     return AutofillGroup(
       onDisposeAction: AutofillContextAction.cancel,
       child: Form(
@@ -56,6 +94,22 @@ class _RegisterPageState extends State<RegisterPage> {
           title: 'Las mejores sorpresas comienzan contigo',
           subtitle: 'Crea tu cuenta para empezar.',
           children: [
+            if (controller.requiresInvitation) ...[
+              TextFormField(
+                controller: _invitation,
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(
+                  labelText: 'Código de invitación',
+                ),
+                validator: (value) =>
+                    InvitationCode.normalize(value ?? '') == null
+                    ? 'Necesitas una invitación válida.'
+                    : null,
+                onChanged: (_) => setState(() => _google = null),
+              ),
+              if (_invitationError case final message?) Text(message),
+              const SizedBox(height: TocoSpace.lg),
+            ],
             NameField(controller: _name),
             const SizedBox(height: TocoSpace.lg),
             EmailField(controller: _email),
@@ -82,6 +136,24 @@ class _RegisterPageState extends State<RegisterPage> {
               onPressed: busy ? null : _submit,
               child: const Text('Crear cuenta', textAlign: TextAlign.center),
             ),
+            if (controller.requiresInvitation)
+              OutlinedButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        if (prepared &&
+                            _google == (_email.text.trim(), _invitation.text)) {
+                          controller.signInWithGoogle();
+                        } else {
+                          _prepareGoogle();
+                        }
+                      },
+                child: Text(
+                  prepared
+                      ? 'Continuar con Google'
+                      : 'Validar invitación para Google',
+                ),
+              ),
             AuthLink(
               label: 'Volver al inicio de sesión',
               onPressed: busy ? null : widget.onBack,

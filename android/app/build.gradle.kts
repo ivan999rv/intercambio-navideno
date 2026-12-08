@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
@@ -5,6 +7,11 @@ plugins {
     // END: FlutterFire Configuration
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val signingFile = rootProject.file("key.properties")
+val releaseSigning = Properties().apply {
+    if (signingFile.isFile) signingFile.inputStream().use(::load)
 }
 
 android {
@@ -30,6 +37,22 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    if (signingFile.isFile) {
+        signingConfigs.create("tocoRelease") {
+            storeFile = rootProject.file(requireNotNull(releaseSigning.getProperty("storeFile")))
+            storePassword = requireNotNull(releaseSigning.getProperty("storePassword"))
+            keyAlias = requireNotNull(releaseSigning.getProperty("keyAlias"))
+            keyPassword = requireNotNull(releaseSigning.getProperty("keyPassword"))
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("tocoRelease")
+    }
+}
+
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.name == "packageRelease" || it.name == "packageReleaseBundle" }) {
+        require(signingFile.isFile) { "La compilación release requiere android/key.properties y el almacén de firma de Tocó." }
     }
 }
 

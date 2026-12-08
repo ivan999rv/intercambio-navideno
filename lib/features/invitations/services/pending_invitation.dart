@@ -69,6 +69,15 @@ class PendingInvitationController extends ValueNotifier<PendingInvitation?> {
     }
   }
 
+  Future<void> captureCode(String raw) async {
+    final code = InvitationCode.normalize(raw);
+    await restored;
+    if (!_disposed && code != null && value?.code != code) {
+      _save((code: code, uid: null));
+      await _lastWrite;
+    }
+  }
+
   Future<void> dismiss(PendingInvitation pending) async {
     if (_disposed || value != pending) return;
     _save(null);

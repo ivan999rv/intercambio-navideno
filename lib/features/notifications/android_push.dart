@@ -11,12 +11,14 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../app/toco_environment.dart';
 import '../../firebase_options.dart';
 import 'android_push_controller.dart';
 import 'notification_repository.dart';
 
-const _emulated = bool.fromEnvironment('TOCO_USE_EMULATORS');
-const _live = bool.fromEnvironment('TOCO_ENABLE_ANDROID_PUSH') && !_emulated;
+const _emulated = useFirebaseEmulators;
+const _live =
+    bool.fromEnvironment('TOCO_ENABLE_ANDROID_PUSH') && useProductionFirebase;
 
 bool get supportsAndroidPush =>
     !kIsWeb &&
