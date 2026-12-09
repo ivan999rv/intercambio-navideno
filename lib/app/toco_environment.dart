@@ -1,5 +1,15 @@
 enum TocoEnvironment { local, production }
 
+const tocoWebHost = 'toco-aaae8.web.app';
+
+String? sameOriginAuthDomain(Uri url, TocoEnvironment environment) =>
+    environment == TocoEnvironment.production &&
+        url.scheme == 'https' &&
+        url.host == tocoWebHost &&
+        url.port == 443
+    ? tocoWebHost
+    : null;
+
 const _mode = String.fromEnvironment('TOCO_ENV');
 const _legacyLocal = bool.fromEnvironment('TOCO_USE_EMULATORS');
 const useFirebaseEmulators = _mode == 'local' || (_mode == '' && _legacyLocal);

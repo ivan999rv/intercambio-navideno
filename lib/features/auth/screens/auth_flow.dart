@@ -10,6 +10,7 @@ import '../../invitations/services/pending_invitation.dart';
 import '../controllers/auth_controller.dart';
 import '../widgets/auth_form_frame.dart';
 import '../widgets/auth_link.dart';
+import '../widgets/invited_google_dialog.dart';
 import 'register_page.dart';
 import 'reset_password_page.dart';
 import 'sign_in_page.dart';
@@ -170,12 +171,35 @@ class _SignedOutFlowState extends State<_SignedOutFlow> {
     widget.controller.clearMessage();
   }
 
+  void _google(String email) {
+    final invitation = widget.pendingInvitation;
+    final pending = invitation.value;
+    if (widget.controller.requiresInvitation &&
+        pending != null &&
+        pending.code != null &&
+        pending.uid == null) {
+      widget.controller.clearMessage();
+      showDialog<void>(
+        context: context,
+        builder: (_) => InvitedGoogleDialog(
+          controller: widget.controller,
+          invitation: invitation,
+          pending: pending,
+          initialEmail: email,
+        ),
+      );
+    } else {
+      widget.controller.signInWithGoogle(allowRedirect: invitation.canRedirect);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => switch (_page) {
     _PublicPage.signIn => SignInPage(
       controller: widget.controller,
       onRegister: () => _show(_PublicPage.register),
       onReset: () => _show(_PublicPage.reset),
+      onGoogle: _google,
     ),
     _PublicPage.register => RegisterPage(
       controller: widget.controller,

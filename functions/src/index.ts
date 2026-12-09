@@ -6,9 +6,9 @@ import {onSchedule} from "firebase-functions/v2/scheduler";
 import {beforeUserCreated} from "firebase-functions/v2/identity";
 import {HttpsError, onCall, type CallableRequest} from "firebase-functions/v2/https";
 import {drawRequest, requestActor, validId} from "./access";
-import {callableOptions, deletionOptions, drawOptions, eventOptions, processEvent, requireWorkspace, scheduleOptions, workspaceRuntime} from "./runtime";
+import {baseFunctionOptions, callableOptions, deletionOptions, drawOptions, eventOptions, processEvent, requireWorkspace, scheduleOptions, workspaceRuntime} from "./runtime";
 import {reserveRequest, type requestPolicies} from "./request-quota";
-import {admitRegistration, prepareRegistration, registrationPolicy} from "./registration";
+import {admitRegistration, authorizeRegistration as checkRegistration, registrationPolicy} from "./registration";
 import {finalize, listDrawGivers, listOwnGifts, notifyPaperChanges, participantPreferences, personalResult,
   revealAssignment, runReminders, validateDraw} from "./draw";
 import {deleteExchange as removeExchange} from "./exchange-deletion";
@@ -31,15 +31,15 @@ function registrationRuntime() {
 }
 
 export const authorizeRegistration = onCall(callableOptions, request => safe(async () => {
-  if (!registrationRuntime()) throw new HttpsError("failed-precondition", "El registro privado no está habilitado en este entorno.");
-  const {code, email} = dataObject(request.data);
-  return prepareRegistration(getFirestore(), code, email);
+  if (!registrationRuntime()) throw new HttpsError("failed-precondition", "El registro no está habilitado en este entorno.");
+  dataObject(request.data);
+  return checkRegistration(getFirestore());
 }));
 
-export const admitNewAccount = beforeUserCreated({region: "us-central1", memory: "256MiB", cpu: 1,
-  minInstances: 0, maxInstances: 2, concurrency: 20, timeoutSeconds: 7}, async event => {
+export const admitNewAccount = beforeUserCreated({...baseFunctionOptions,
+  maxInstances: 2, concurrency: 20, timeoutSeconds: 7}, async event => {
   if (!registrationRuntime()) return;
-  if (!event.data) throw new HttpsError("failed-precondition", "Necesitas una invitación válida para registrarte.");
+  if (!event.data) throw new HttpsError("failed-precondition", "No se recibió la cuenta que se va a registrar.");
   await safe(() => admitRegistration(getFirestore(), event.data!.uid, event.data!.email));
 });
 

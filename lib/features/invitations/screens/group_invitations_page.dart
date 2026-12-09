@@ -3,6 +3,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/toco_theme.dart';
+import '../../../app/toco_environment.dart';
 import '../../../shared/widgets/toco_feedback.dart';
 import '../../../shared/widgets/workspace_widgets.dart';
 import '../../auth/validators/auth_validators.dart';
@@ -100,7 +101,7 @@ class _GroupInvitationsPageState extends State<GroupInvitationsPage>
   });
 
   Uri _link(String code) => InvitationCode.link(
-    kIsWeb ? Uri.base : Uri.https('toco-aaae8.web.app', '/'),
+    kIsWeb && !useProductionFirebase ? Uri.base : Uri.https(tocoWebHost, '/'),
     code,
   );
 

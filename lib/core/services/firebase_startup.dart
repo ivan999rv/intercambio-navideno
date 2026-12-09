@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 
 import '../../app/toco_environment.dart';
 import '../../features/auth/controllers/auth_controller.dart';
-import '../../features/auth/models/auth_failure.dart';
 import '../../features/auth/repositories/firestore_profile_repository.dart';
 import '../../features/auth/services/firebase_auth_service.dart';
 import '../../features/exchanges/repositories/functions_draw_results_repository.dart';
@@ -25,7 +24,15 @@ FirebaseFunctions get _functions =>
 
 Future<void> initializeFirebase() async {
   final environment = tocoEnvironment;
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  final authDomain = kIsWeb
+      ? sameOriginAuthDomain(Uri.base, environment)
+      : null;
+  final options = DefaultFirebaseOptions.currentPlatform;
+  await Firebase.initializeApp(
+    options: authDomain == null
+        ? options
+        : options.copyWith(authDomain: authDomain),
+  );
   if (environment == TocoEnvironment.local) {
     await (_emulatorSetup ??= _connectEmulators());
   } else if (const bool.fromEnvironment('TOCO_ENABLE_APP_CHECK')) {
@@ -77,23 +84,6 @@ AuthController createAuthController() => AuthController(
     beforeSignOut: _androidPush?.controller.beforeSignOut,
   ),
   FirestoreProfileRepository(FirebaseFirestore.instance),
-  useProductionFirebase
-      ? (code, email) async {
-          try {
-            final call = _functions.httpsCallable(
-              'authorizeRegistration',
-              options: HttpsCallableOptions(
-                timeout: const Duration(seconds: 12),
-              ),
-            );
-            await call.call<Object?>({'code': code, 'email': email});
-          } on FirebaseFunctionsException catch (error) {
-            throw AuthFailure(
-              error.message ?? 'No se pudo validar la invitación.',
-            );
-          }
-        }
-      : null,
 );
 
 WorkspaceRepository createWorkspaceRepository() => FirestoreWorkspaceRepository(

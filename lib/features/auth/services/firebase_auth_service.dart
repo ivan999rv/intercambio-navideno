@@ -5,6 +5,8 @@ import 'package:google_sign_in/google_sign_in.dart';
 import '../models/auth_failure.dart';
 import '../models/auth_user.dart';
 import '../repositories/auth_repository.dart';
+import 'google_redirect_stub.dart'
+    if (dart.library.js_interop) 'google_redirect_web.dart';
 
 class FirebaseAuthService implements AuthRepository {
   FirebaseAuthService(
@@ -96,15 +98,40 @@ class FirebaseAuthService implements AuthRepository {
   }
 
   @override
-  Future<void> signInWithGoogle() async {
+  Future<void> signInWithGoogle({
+    String? emailHint,
+    bool allowRedirect = true,
+  }) async {
     try {
       if (kIsWeb) {
-        // Keep the popup in the original button gesture for mobile browsers.
-        await _auth.signInWithPopup(
-          GoogleAuthProvider().setCustomParameters({
-            'prompt': 'select_account',
-          }),
-        );
+        final provider = GoogleAuthProvider().setCustomParameters({
+          'prompt': 'select_account',
+          'login_hint': ?emailHint,
+        });
+        final url = Uri.base;
+        final canRedirect =
+            allowRedirect &&
+            !useEmulators &&
+            url.scheme == 'https' &&
+            url.port == 443 &&
+            url.host == _auth.app.options.authDomain;
+        if (canRedirect &&
+            defaultTargetPlatform == TargetPlatform.iOS &&
+            markGoogleRedirect()) {
+          await _openGoogleRedirect(provider);
+          return;
+        }
+        try {
+          // Keep the popup within the original tap.
+          await _auth.signInWithPopup(provider);
+        } on FirebaseAuthException catch (error) {
+          if (error.code != 'popup-blocked' ||
+              !canRedirect ||
+              !markGoogleRedirect()) {
+            rethrow;
+          }
+          await _openGoogleRedirect(provider);
+        }
         return;
       }
 
@@ -133,6 +160,27 @@ class FirebaseAuthService implements AuthRepository {
         return;
       }
       throw _failure(error);
+    }
+  }
+
+  Future<void> _openGoogleRedirect(GoogleAuthProvider provider) async {
+    try {
+      await _auth.signInWithRedirect(provider);
+    } catch (_) {
+      clearGoogleRedirect();
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> completeGoogleRedirect() async {
+    if (!kIsWeb || !hasGoogleRedirect()) return;
+    try {
+      await _auth.getRedirectResult();
+    } on FirebaseAuthException catch (error) {
+      if (error.code != 'no-auth-event') throw _failure(error);
+    } finally {
+      clearGoogleRedirect();
     }
   }
 

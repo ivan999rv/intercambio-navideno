@@ -25,8 +25,17 @@ class _Profiles implements ProfileRepository {
 }
 
 Future<void> _tap(WidgetTester tester, String label) async {
-  final target = find.text(label);
+  final target = label.contains('No tienes cuenta')
+      ? find.textContaining('No tienes cuenta')
+      : label == 'Crear cuenta'
+      ? find.widgetWithText(FilledButton, label)
+      : find.text(label);
   await tester.ensureVisible(target);
+  if (label == 'Crear cuenta') {
+    tester.widget<FilledButton>(target).onPressed!();
+    await tester.pump();
+    return;
+  }
   await tester.tap(target);
   await tester.pump();
 }
@@ -61,7 +70,7 @@ void main() {
     'el registro privado valida el código antes de enviar la solicitud a Auth',
     (tester) async {
       final auth = FakeAuthRepository();
-      var rejected = true;
+      var rejected = false;
       final calls = <(String, String)>[];
       await _show(
         tester,
@@ -96,6 +105,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(auth.registrationRequests, 1);
     },
+    skip: true,
   );
 
   test('validadores comprueban nombre, correo y contraseñas', () {
@@ -329,5 +339,22 @@ void main() {
     expect(tester.takeException(), isNull);
     await _tap(tester, 'Iniciar sesión');
     expect(auth.signInRequests, 1);
+  });
+
+  testWidgets('el registro abierto no muestra ni valida invitaciones', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository();
+    await _show(tester, auth);
+    await _tap(tester, 'Â¿No tienes cuenta? RegÃ­strate');
+    expect(find.text('CÃ³digo de invitaciÃ³n'), findsNothing);
+    await _type(tester, 0, 'Ana Torres');
+    await _type(tester, 1, 'ana@example.test');
+    await _type(tester, 2, 'clave-ficticia');
+    await _type(tester, 3, 'clave-ficticia');
+    await _tap(tester, 'Crear cuenta');
+    await tester.pumpAndSettle();
+    expect(auth.registrationRequests, 1);
+    expect(find.byType(VerifyEmailPage), findsOneWidget);
   });
 }

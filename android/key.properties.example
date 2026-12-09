@@ -1,0 +1,6 @@
+# Copy to the ignored android/key.properties and keep the keystore outside this repository.
+# Use forward slashes on Windows. Enter the passwords locally and restrict file access.
+storeFile=C:/ruta-privada/toco-release.jks
+storePassword=
+keyPassword=
+keyAlias=toco-release

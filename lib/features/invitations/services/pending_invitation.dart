@@ -30,6 +30,8 @@ class PendingInvitationController extends ValueNotifier<PendingInvitation?> {
   final PendingInvitationStore? _store;
   late final Future<void> restored;
   Future<bool> _lastWrite = Future.value(true);
+  PendingInvitation? _saved;
+  bool get canRedirect => value == null || (_saved != null && _saved == value);
   bool _disposed = false;
 
   Future<void> _restore() async {
@@ -39,7 +41,7 @@ class PendingInvitationController extends ValueNotifier<PendingInvitation?> {
       final data = jsonDecode(entry);
       if (data case {'code': final String code, 'uid': final String? uid}) {
         if (InvitationCode.normalize(code) == code) {
-          value = (code: code, uid: uid);
+          value = _saved = (code: code, uid: uid);
         }
       }
     } catch (_) {
@@ -72,10 +74,9 @@ class PendingInvitationController extends ValueNotifier<PendingInvitation?> {
   Future<void> captureCode(String raw) async {
     final code = InvitationCode.normalize(raw);
     await restored;
-    if (!_disposed && code != null && value?.code != code) {
-      _save((code: code, uid: null));
-      await _lastWrite;
-    }
+    if (_disposed || code == null) return;
+    if (value?.code != code) _save((code: code, uid: null));
+    await _lastWrite;
   }
 
   Future<void> dismiss(PendingInvitation pending) async {
@@ -93,6 +94,7 @@ class PendingInvitationController extends ValueNotifier<PendingInvitation?> {
       if (store == null) return false;
       try {
         await store.write(entry);
+        _saved = pending;
         return true;
       } catch (_) {
         return false;

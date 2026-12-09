@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride, kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intercambio_navideno/app/toco_app.dart';
 import 'package:intercambio_navideno/features/auth/controllers/auth_controller.dart';
+import 'package:intercambio_navideno/features/auth/models/auth_failure.dart';
 import 'package:intercambio_navideno/features/auth/models/auth_user.dart';
 import 'package:intercambio_navideno/features/dependents/models/dependent_profile.dart';
 import 'package:intercambio_navideno/features/dependents/repositories/dependents_repository.dart';
@@ -701,12 +704,16 @@ class _Dependents implements DependentsRepository {
 
 class _InvitationStore implements PendingInvitationStore {
   String? entry;
+  bool failWrites = false;
 
   @override
   Future<String?> read() async => entry;
 
   @override
-  Future<void> write(String? value) async => entry = value;
+  Future<void> write(String? value) async {
+    if (failWrites) throw StateError('Almacenamiento no disponible');
+    entry = value;
+  }
 }
 
 Uri _invitationLink(String code) =>
@@ -719,6 +726,7 @@ Future<void> _start(
   Uri? link,
   Future<Uri?> Function()? loadInitialInvitation,
   PendingInvitationStore? store,
+  Future<void> Function(String, String)? authorizeRegistration,
 }) async {
   tester.platformDispatcher.accessibilityFeaturesTestValue =
       const FakeAccessibilityFeatures(disableAnimations: true);
@@ -727,7 +735,7 @@ Future<void> _start(
   await tester.pumpWidget(
     TocoApp(
       initialize: () async {},
-      createSession: () => AuthController(session),
+      createSession: () => AuthController(session, null, authorizeRegistration),
       createWorkspace: () => repository,
       initialInvitationUri: link,
       loadInitialInvitation: loadInitialInvitation,
@@ -1409,27 +1417,31 @@ void main() {
       final code = InvitationCode.generate();
       final store = _InvitationStore();
       final auth = FakeAuthRepository();
+      final preparations = <(String, String)>[];
       await _start(
         tester,
         repository,
         auth: auth,
         link: _invitationLink(code),
         store: store,
+        authorizeRegistration: (code, email) async =>
+            preparations.add((code, email)),
       );
       expect(jsonDecode(store.entry!), {'code': code, 'uid': null});
       expect(find.text('Iniciar sesión'), findsOneWidget);
       await _tap(tester, find.text('¿No tienes cuenta? Regístrate'));
       for (final (index, input) in [
-        (0, 'Ana Torres'),
-        (1, 'ana@example.test'),
-        (2, 'clave-ficticia'),
+        (1, 'Ana Torres'),
+        (2, 'ana@example.test'),
         (3, 'clave-ficticia'),
+        (4, 'clave-ficticia'),
       ]) {
         final field = find.byType(TextFormField).at(index);
         await tester.ensureVisible(field);
         await tester.enterText(field, input);
       }
       await _tap(tester, find.text('Crear cuenta'));
+      expect(preparations, [(code, 'ana@example.test')]);
       expect(find.text('Verifica tu correo'), findsOneWidget);
       expect(repository.checked, isNull);
       expect(jsonDecode(store.entry!), {'code': code, 'uid': verifiedUser.uid});
@@ -1456,6 +1468,148 @@ void main() {
       expect(find.byType(JoinGroupPage), findsNothing);
     },
   );
+
+  testWidgets(
+    'iPhone: el enlace autoriza Google desde el login y se conserva al volver',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 700);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final repository = _Workspace();
+      final code = InvitationCode.generate();
+      final PendingInvitationStore store = kIsWeb
+          ? const PlatformPendingInvitationStore()
+          : _InvitationStore();
+      await store.write(null);
+      addTearDown(() => store.write(null));
+      final auth = FakeAuthRepository();
+      final preparations = <(String, String)>[];
+      var redirected = false;
+      auth.googleAction = (emailHint, allowRedirect) async {
+        if (!preparations.contains((code, verifiedUser.email))) {
+          throw const AuthFailure(
+            'Necesitas una invitación válida para registrarte.',
+          );
+        }
+        expect(emailHint, verifiedUser.email);
+        expect(allowRedirect, isTrue);
+        expect(jsonDecode((await store.read())!), {'code': code, 'uid': null});
+        redirected = true;
+      };
+      await _start(
+        tester,
+        repository,
+        auth: auth,
+        link: _invitationLink(code),
+        store: store,
+        authorizeRegistration: (code, email) async =>
+            preparations.add((code, email)),
+      );
+      expect(find.text('Iniciar sesión'), findsOneWidget);
+      await _tap(tester, find.text('Continuar con Google'));
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      expect(auth.googleRequests, 0);
+      await tester.enterText(
+        find.descendant(of: dialog, matching: find.byType(TextFormField)),
+        verifiedUser.email,
+      );
+      await _tap(tester, find.text('Validar invitación para Google'));
+      expect(preparations, [(code, verifiedUser.email)]);
+      expect(auth.googleRequests, 0);
+      await _tap(
+        tester,
+        find.descendant(
+          of: dialog,
+          matching: find.text('Continuar con Google'),
+        ),
+      );
+      expect(redirected, isTrue);
+      expect(auth.googleRequests, 1);
+      expect(repository.checked, isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      final returned = FakeAuthRepository();
+      returned.redirectAction = () async => returned.setUser(verifiedUser);
+      await _start(tester, repository, auth: returned, store: store);
+      expect(find.text('Confirma tu invitación'), findsOneWidget);
+      expect(repository.checked, code);
+      expect(repository.redeemed, isNull);
+      await _tap(tester, find.text('Aceptar invitación'));
+      expect(repository.redeemed, code);
+      expect(repository.redeemedBy, verifiedUser.uid);
+      expect(await store.read(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Google de una cuenta existente conserva el acceso desde una invitación sin reservar cupo',
+    (tester) async {
+      final repository = _Workspace();
+      final code = InvitationCode.generate();
+      final auth = FakeAuthRepository();
+      auth.googleAction = (email, _) async {
+        expect(email, isNull);
+        auth.setUser(verifiedUser);
+      };
+      await _start(
+        tester,
+        repository,
+        auth: auth,
+        link: _invitationLink(code),
+        authorizeRegistration: (_, _) async =>
+            fail('Las cuentas existentes no reservan cupo'),
+      );
+      await _tap(tester, find.text('Continuar con Google'));
+      await _tap(tester, find.text('Ya tengo cuenta'));
+      expect(auth.googleRequests, 1);
+      expect(repository.checked, code);
+      expect(repository.redeemed, isNull);
+    },
+  );
+
+  testWidgets('un retorno rechazado conserva el enlace y ofrece reintentar', (
+    tester,
+  ) async {
+    final repository = _Workspace();
+    final code = InvitationCode.generate();
+    final store = _InvitationStore()
+      ..entry = jsonEncode({'code': code, 'uid': null});
+    final auth = FakeAuthRepository()
+      ..redirectAction = () async {
+        throw const AuthFailure('Esta invitación fue revocada.');
+      }
+      ..googleAction = (_, redirect) async => expect(redirect, isFalse);
+    await _start(
+      tester,
+      repository,
+      auth: auth,
+      store: store,
+      authorizeRegistration: (_, _) async {},
+    );
+    expect(find.text('Esta invitación fue revocada.'), findsOneWidget);
+    expect(repository.redeemed, isNull);
+    expect(jsonDecode(store.entry!)['code'], code);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final fresh = _InvitationStore()..failWrites = true;
+    auth.redirectAction = null;
+    await _start(
+      tester,
+      repository,
+      auth: auth,
+      link: _invitationLink(code),
+      store: fresh,
+      authorizeRegistration: (_, _) async {},
+    );
+    await _tap(tester, find.text('Continuar con Google'));
+    await _tap(tester, find.text('Ya tengo cuenta'));
+    expect(auth.googleRequests, 1);
+    expect(repository.redeemed, isNull);
+  });
 
   testWidgets('una sesión iniciada revisa el enlace y puede cancelarlo', (
     tester,

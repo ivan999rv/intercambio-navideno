@@ -64,7 +64,11 @@
       { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
     ] },
     { "collectionGroup": "pushDevices", "fieldPath": "token", "indexes": [] },
-    { "collectionGroup": "pushDevices", "fieldPath": "expireAt", "ttl": true },
+    { "collectionGroup": "pushDevices", "fieldPath": "expireAt", "ttl": true, "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION" },
+      { "order": "DESCENDING", "queryScope": "COLLECTION" },
+      { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" }
+    ] },
     { "collectionGroup": "pushTokenClaims", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "pushDeliveries", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "paperNoticeWindows", "fieldPath": "expireAt", "ttl": true, "indexes": [] },

@@ -27,7 +27,7 @@
     "source": "functions",
     "runtime": "nodejs22",
     "predeploy": "npm --prefix functions run build",
-    "ignore": ["node_modules", ".git", "firebase-debug.log", "firebase-debug.*.log", "src/local.ts", "lib/local.js", "test", "tools"]
+    "ignore": ["node_modules", ".git", "firebase-debug.log", "firebase-debug.*.log", ".env.local", "production.env.example", "src/local.ts", "lib/local.js", "test", "tools"]
   },
   "emulators": {
     "auth": { "host": "127.0.0.1", "port": 9099 },
@@ -36,11 +36,29 @@
   },
   "hosting": {
     "public": "build/web",
+    "appAssociation": "NONE",
     "ignore": [
       "firebase.json",
-      "**/.*",
+      "**/.!(well-known)",
+      "**/.!(well-known)/**",
+      "**/.well-known/!(assetlinks.json)",
+      "**/.well-known/!(assetlinks.json)/**",
       "**/node_modules/**",
-      "**/*.apk"
+      "**/*.{apk,aab,jks,keystore,p12,pfx,pem}",
+      "**/key.properties"
+    ],
+    "headers": [
+      {
+        "regex": "^[/\\\\](index\\.html|flutter_bootstrap\\.js|flutter_service_worker\\.js|main\\.dart\\.js|manifest\\.json|version\\.json)?$",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache, max-age=0, must-revalidate" }]
+      },
+      {
+        "regex": "^[/\\\\]\\.well-known[/\\\\]assetlinks\\.json$",
+        "headers": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Cache-Control", "value": "public, max-age=300" }
+        ]
+      }
     ],
     "rewrites": [
       {

@@ -25,6 +25,8 @@ class FakeAuthRepository implements AuthRepository {
   int signInRequests = 0;
   int registrationRequests = 0;
   int googleRequests = 0;
+  Future<void> Function(String?, bool)? googleAction;
+  Future<void> Function()? redirectAction;
   int verificationRequests = 0;
   int signOutRequests = 0;
   String? resetEmail;
@@ -79,9 +81,17 @@ class FakeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> signInWithGoogle() async {
+  Future<void> signInWithGoogle({
+    String? emailHint,
+    bool allowRedirect = true,
+  }) async {
     googleRequests++;
-    // A dismissed provider flow leaves the native session unchanged.
+    await googleAction?.call(emailHint, allowRedirect);
+  }
+
+  @override
+  Future<void> completeGoogleRedirect() async {
+    await redirectAction?.call();
   }
 
   @override

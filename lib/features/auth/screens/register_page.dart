@@ -41,7 +41,9 @@ class _RegisterPageState extends State<RegisterPage> {
   Future<void> _submit() async {
     if (widget.controller.busy || !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
-    final name = _name.text, email = _email.text, password = _password.text;
+    final name = _name.text;
+    final email = _email.text;
+    final password = _password.text;
     if (widget.controller.requiresInvitation && !await _verify(email)) return;
     if (mounted) await widget.controller.register(name, email, password);
   }
@@ -69,6 +71,14 @@ class _RegisterPageState extends State<RegisterPage> {
         code == _invitation.text) {
       setState(() => _google = (email, code));
     }
+  }
+
+  Future<void> _continueGoogle(String email) async {
+    final success = await widget.controller.signInWithGoogle(
+      emailHint: email,
+      allowRedirect: widget.pendingInvitation?.canRedirect ?? true,
+    );
+    if (!success && mounted) setState(() => _google = null);
   }
 
   @override
@@ -143,7 +153,7 @@ class _RegisterPageState extends State<RegisterPage> {
                     : () {
                         if (prepared &&
                             _google == (_email.text.trim(), _invitation.text)) {
-                          controller.signInWithGoogle();
+                          _continueGoogle(_email.text.trim());
                         } else {
                           _prepareGoogle();
                         }
@@ -153,6 +163,11 @@ class _RegisterPageState extends State<RegisterPage> {
                       ? 'Continuar con Google'
                       : 'Validar invitación para Google',
                 ),
+              )
+            else
+              OutlinedButton(
+                onPressed: busy ? null : () => _continueGoogle(_email.text),
+                child: const Text('Continuar con Google'),
               ),
             AuthLink(
               label: 'Volver al inicio de sesión',

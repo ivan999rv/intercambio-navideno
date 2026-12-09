@@ -13,12 +13,14 @@ class SignInPage extends StatefulWidget {
     required this.controller,
     required this.onRegister,
     required this.onReset,
+    required this.onGoogle,
     super.key,
   });
 
   final AuthController controller;
   final VoidCallback onRegister;
   final VoidCallback onReset;
+  final ValueChanged<String> onGoogle;
 
   @override
   State<SignInPage> createState() => _SignInPageState();
@@ -98,7 +100,9 @@ class _SignInPageState extends State<SignInPage> {
               ),
             ),
             OutlinedButton(
-              onPressed: busy ? null : controller.signInWithGoogle,
+              onPressed: busy
+                  ? null
+                  : () => widget.onGoogle(_email.text.trim()),
               style: OutlinedButton.styleFrom(
                 backgroundColor: TocoPalette.white,
                 foregroundColor: const Color(0xFF1F1F1F),

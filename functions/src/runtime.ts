@@ -3,16 +3,31 @@ import {requireLocal} from "./access";
 
 export const functionRegion = "us-central1";
 export const productionProject = "toco-aaae8";
+export const productionServiceAccount = `toco-functions-runtime@${productionProject}.iam.gserviceaccount.com`;
+
+function runtimeProject(env: NodeJS.ProcessEnv) {
+  let firebaseProject: unknown;
+  if (env.FIREBASE_CONFIG) {
+    try {
+      firebaseProject = JSON.parse(env.FIREBASE_CONFIG)?.projectId;
+    } catch {
+      return null;
+    }
+    if (typeof firebaseProject !== "string") return null;
+  }
+  const projects = [env.GCLOUD_PROJECT, env.GOOGLE_CLOUD_PROJECT, firebaseProject].filter(Boolean);
+  return projects.every(project => project === projects[0]) ? projects[0] as string | undefined : null;
+}
 
 export function workspaceRuntime(env = process.env): "local" | "production" | null {
+  const project = runtimeProject(env);
   if (env.FUNCTIONS_EMULATOR === "true") {
-    const project = env.GCLOUD_PROJECT ?? env.GOOGLE_CLOUD_PROJECT ?? "";
     const local = /^(localhost|127\.0\.0\.1):([1-9][0-9]{0,4})$/;
-    if (env.TOCO_ENV === "production" || !(project === productionProject || project.startsWith("demo-")) ||
+    if (env.TOCO_ENV === "production" || !(project === productionProject || project?.startsWith("demo-")) ||
         !local.test(env.FIRESTORE_EMULATOR_HOST ?? "") || !local.test(env.FIREBASE_AUTH_EMULATOR_HOST ?? "")) return null;
     return "local";
   }
-  if (env.TOCO_ENV !== "production" || (env.GCLOUD_PROJECT ?? env.GOOGLE_CLOUD_PROJECT) !== productionProject ||
+  if (env.TOCO_ENV !== "production" || project !== productionProject ||
       env.FIRESTORE_EMULATOR_HOST || env.FIREBASE_AUTH_EMULATOR_HOST || env.FUNCTIONS_EMULATOR) return null;
   return "production";
 }
@@ -26,7 +41,9 @@ export function requireWorkspace() {
 
 export const appCheckEnforced = workspaceRuntime() === "production" && process.env.TOCO_ENFORCE_APP_CHECK === "true";
 
-const base = {region: functionRegion, minInstances: 0, cpu: 1, memory: "256MiB" as const};
+export const baseFunctionOptions = {region: functionRegion, minInstances: 0, cpu: 1, memory: "256MiB" as const,
+  ...(process.env.FUNCTIONS_EMULATOR === "true" ? {} : {serviceAccount: productionServiceAccount})};
+const base = baseFunctionOptions;
 export const callableOptions = {...base, maxInstances: 2, concurrency: 20, timeoutSeconds: 35, enforceAppCheck: appCheckEnforced};
 export const drawOptions = {...callableOptions, maxInstances: 1, concurrency: 1, timeoutSeconds: 60};
 export const deletionOptions = {...drawOptions, timeoutSeconds: 240};

@@ -499,17 +499,6 @@ service cloud.firestore {
         (data.kind == 'linked' && eligibleLinkedSource(groupId, data, after));
     }
 
-    function validRegistration(groupId, participantId, data) {
-      let fields = ['kind', 'sourceId', 'ownerUid', 'sourceAt', 'registeredAt'];
-      return data.keys().hasAll(fields) && data.keys().hasOnly(fields) &&
-        data.kind in ['account', 'linked'] &&
-        data.sourceId is string && data.sourceId.size() <= 149 && data.sourceId.matches('^[^/]+$') &&
-        data.ownerUid is string && data.ownerUid.size() <= 128 &&
-        participantId == data.kind + '_' + data.sourceId &&
-        data.sourceAt is timestamp && data.registeredAt == request.time &&
-        eligibleRegistration(groupId, data, true);
-    }
-
     function ownsEligibleRegistration(groupId, exchangeId, participantId, after) {
       let registration = sourceData(registrationPath(groupId, exchangeId, participantId), after);
       return isVerifiedOwner(registration.ownerUid) && eligibleRegistration(groupId, registration, after);

@@ -66,6 +66,12 @@ class AuthController extends ChangeNotifier {
     try {
       await _subscription?.cancel();
       if (_disposed) return;
+      try {
+        await _auth.completeGoogleRedirect();
+      } on AuthFailure catch (error) {
+        _message = error.message;
+      }
+      if (_disposed) return;
       _subscription = _auth.watchSession().listen(
         (user) {
           if (!_checking) _acceptUser(user);
@@ -90,8 +96,14 @@ class AuthController extends ChangeNotifier {
     _acceptUser(_auth.currentUser);
   });
 
-  Future<bool> signInWithGoogle() => _run(() async {
-    await _auth.signInWithGoogle();
+  Future<bool> signInWithGoogle({
+    String? emailHint,
+    bool allowRedirect = true,
+  }) => _run(() async {
+    await _auth.signInWithGoogle(
+      emailHint: emailHint,
+      allowRedirect: allowRedirect,
+    );
     _acceptUser(_auth.currentUser);
   });
 
